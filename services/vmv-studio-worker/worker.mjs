@@ -1,3 +1,4 @@
+import {handleViralRequest} from "./viral.mjs";
 import {createClient} from "@supabase/supabase-js";
 import {createServer} from "node:http";
 import {mkdtemp,readFile,writeFile,stat,rm} from "node:fs/promises";
@@ -41,6 +42,7 @@ let closing=false,active=false;
 process.on("SIGTERM",()=>{closing=true;});
 process.on("SIGINT",()=>{closing=true;});
 createServer(async(req,res)=>{
+ if(await handleViralRequest(req,res))return;
  const health=req.url==="/healthz",voiceReady=req.url==="/voice-readyz",semanticReady=req.url==="/semantic-readyz",singleReady=req.url==="/single-image-readyz",ready=req.url==="/readyz"||voiceReady||semanticReady||singleReady;
  if(health){res.writeHead(200,{"Content-Type":"text/plain","Cache-Control":"no-store"});res.end("ok");return;}
  if(!ready){res.writeHead(404,{"Content-Type":"text/plain","Cache-Control":"no-store"});res.end("not found");return;}
