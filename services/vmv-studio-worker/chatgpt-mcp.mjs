@@ -22,19 +22,47 @@ function unseal(s){if(typeof s!=="string"||s.length>1500)return null;const parts
 function callback(s){return typeof s==="string"&&(s===CALLBACK||/^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,160}$/.test(s));}
 function client(id){const c=unseal(id);return c?.kind==="client"&&callback(c.redirect)&&["none","client_secret_post","client_secret_basic"].includes(c.method)?c:null;}
 const clientSecret=id=>mac("client:"+id);
-const pending=new Map(),codes=new Map(),access=new Map(),refresh=new Map(),rates=new Map();
-function clean(){const n=Date.now();for(const m of [pending,codes,access,refresh])for(const [k,v] of m)if(v.exp<=n)m.delete(k);for(const [k,v] of rates)if(v.exp<=n)rates.delete(k);}
-function put(m,k,v,max=400){clean();if(m.size>=max)throw Error("Too many sessions");m.set(k,v);}
+const rates=new Map();
+function clean(){const n=Date.now();for(const [k,v] of rates)if(v.exp<=n)rates.delete(k);}
+const validKey=k=>typeof k==="string"&&/^[A-Za-z0-9_-]{43}$/.test(k);
+const iso=n=>new Date(n).toISOString();
+function sessionQuery(kind,k){if(!["pending","code","access","refresh"].includes(kind)||!validKey(k))throw Error("Invalid session key");return "mcp_oauth_sessions?kind=eq."+kind+"&token_hash=eq."+hash(k);}
+async function saveSession(ctx,kind,k,payload,ttl){
+ if(!validKey(k))throw Error("Invalid session key");
+ await ctx.db("mcp_oauth_sessions","POST",{kind,token_hash:hash(k),payload,expires_at:iso(Date.now()+ttl)});
+}
+async function readSession(ctx,kind,k){
+ if(!validKey(k))return null;
+ const rows=await ctx.db(sessionQuery(kind,k)+"&expires_at=gt."+encodeURIComponent(iso(Date.now()))+"&select=payload&limit=1");
+ return rows[0]?.payload||null;
+}
+async function takeSession(ctx,kind,k){
+ if(!validKey(k))return null;
+ const rows=await ctx.db(sessionQuery(kind,k)+"&expires_at=gt."+encodeURIComponent(iso(Date.now())),"DELETE");
+ return rows[0]?.payload||null;
+}
+async function purgeSessions(ctx){
+ await ctx.db("mcp_oauth_sessions?expires_at=lt."+encodeURIComponent(iso(Date.now())),"DELETE");
+}
+const cookieName=tx=>"vmv_mcp_"+hash(tx).slice(0,16);
+function authorizationCookie(tx,value,maxAge){return cookieName(tx)+"="+value+"; Path=/oauth/authorize; HttpOnly; Secure; SameSite=Lax; Max-Age="+maxAge;}
+
 function limit(req,kind,max){clean();const ip=String(req.headers["x-forwarded-for"]||req.socket?.remoteAddress||"").split(",")[0].trim().slice(0,100);const now=Date.now();for(const k of [kind+":all",kind+":"+ip]){let r=rates.get(k);if(!r){if(rates.size>=1000)return false;r={n:0,exp:now+60000};rates.set(k,r);}if(++r.n>(k.endsWith(":all")?max*5:max))return false;}return true;}
 const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
 function reply(res,status,data,extra={}){res.writeHead(status,{...headers,"Content-Type":"application/json; charset=utf-8",...extra});res.end(JSON.stringify(data));}
 function empty(res,status,extra={}){res.writeHead(status,{...headers,...extra});res.end();}
-function html(res,status,body,extra={}){res.writeHead(status,{...headers,"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Frame-Options":"DENY",...extra});res.end(body);}
+function html(res,status,body,extra={}){res.writeHead(status,{...headers,"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'","X-Frame-Options":"DENY",...extra});res.end(body);}
 function loginPage(id,message=""){return '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar VMV Viral</title><style>body{font:16px system-ui;background:#f6f3ff;color:#211d32;margin:0;padding:24px}main{max-width:440px;margin:8vh auto;background:white;border-radius:20px;padding:28px;border:1px solid #ded7ed}input,button{box-sizing:border-box;font:inherit;width:100%;padding:13px;margin-top:10px;border-radius:10px;border:1px solid #b5a9cb}button{background:#6d43ed;color:white;font-weight:bold}p{line-height:1.6}small{color:#675e79}</style><main><h1>VMV Viral</h1><p>Autoriza a ChatGPT a consultar tu biblioteca privada y guardar videos MP4. No podrá publicar ni programar contenido en Facebook.</p><p><small>Usa el mismo token privado que utilizas en VMV Viral. No lo escribas en el chat.</small></p><form method="post" action="/oauth/authorize"><input type="hidden" name="transaction" value="'+id+'"><label>Token privado de VMV Viral<input type="password" name="owner_token" autocomplete="current-password" required maxlength="1024"></label><button>Autorizar conexión</button></form><p role="alert">'+message+'</p></main></html>';}
 async function body(req,kind="json",max=64*1024){const chunks=[];let n=0;for await(const b of req){n+=b.length;if(n>max)throw Error("Request too large");chunks.push(b);}const s=Buffer.concat(chunks).toString("utf8");if(kind==="form")return Object.fromEntries(new URLSearchParams(s));return JSON.parse(s||"{}");}
 function oauthError(res,error,status=400){return reply(res,status,{error});}
 function unauthorized(res){return reply(res,401,{error:"invalid_token"},{"WWW-Authenticate":'Bearer resource_metadata="'+ROOT+'/.well-known/oauth-protected-resource/mcp", scope="'+SCOPE+'"'});}
-function issue(res,cid){const token=random(),rt=random();put(access,hash(token),{client:cid,scope:SCOPE,aud:RESOURCE,exp:Date.now()+3600000});put(refresh,hash(rt),{client:cid,exp:Date.now()+30*86400000});return reply(res,200,{access_token:token,token_type:"Bearer",expires_in:3600,refresh_token:rt,scope:SCOPE});}
+async function issue(ctx,res,cid){
+ const token=random(),rt=random();
+ await ctx.db("mcp_oauth_sessions","POST",[
+ {kind:"access",token_hash:hash(token),payload:{client:cid,scope:SCOPE,aud:RESOURCE},expires_at:iso(Date.now()+3600000)},
+ {kind:"refresh",token_hash:hash(rt),payload:{client:cid},expires_at:iso(Date.now()+30*86400000)}]);
+ return reply(res,200,{access_token:token,token_type:"Bearer",expires_in:3600,refresh_token:rt,scope:SCOPE});
+}
 function tokenClient(req,d){let id=d.client_id,secret=d.client_secret;const h=String(req.headers.authorization||"");if(h.startsWith("Basic ")){try{const raw=Buffer.from(h.slice(6),"base64").toString("utf8"),n=raw.indexOf(":");if(n<0)return null;id=decodeURIComponent(raw.slice(0,n));secret=decodeURIComponent(raw.slice(n+1));}catch{return null;}}const c=client(id);if(!c)return null;if(c.method==="none"){if(secret||h)return null;}else if(!eq(secret,clientSecret(id))||(c.method==="client_secret_basic")!==h.startsWith("Basic "))return null;return {id,c};}
 async function verifyOwner(secret){if(typeof secret!=="string"||!secret||secret.length>1024||/[\r\n]/.test(secret))return false;try{const r=await fetch(DASH+"/api/videos?database=1",{headers:{Authorization:"Bearer "+secret},cache:"no-store",redirect:"error",signal:AbortSignal.timeout(18000)});if(!r.ok)return false;return (await r.json()).connected===true;}catch{return false;}}
 const fileSchema={type:"object",properties:{download_url:{type:"string"},file_id:{type:"string"},mime_type:{type:"string"},file_name:{type:"string"}},required:["download_url","file_id"],additionalProperties:false};
@@ -104,45 +132,50 @@ export function createMcpBridge(ctx){
     if(!limit(req,"authorize",20)){oauthError(res,"temporarily_unavailable",429);return true;}
     const d=Object.fromEntries(u.searchParams),c=client(d.client_id);
     if(!c||!eq(c.redirect,d.redirect_uri)||d.response_type!=="code"||d.code_challenge_method!=="S256"||!/^[A-Za-z0-9_-]{43}$/.test(d.code_challenge||"")||(d.resource&&d.resource!==RESOURCE)||(d.scope&&d.scope.split(/\s+/).some(s=>s!==SCOPE))||typeof d.state!=="string"||d.state.length>1500){oauthError(res,"invalid_request");return true;}
-    const tx=random(),cookie=random();put(pending,tx,{client:d.client_id,redirect:c.redirect,state:d.state,challenge:d.code_challenge,cookieHash:hash(cookie),exp:Date.now()+600000});
-    html(res,200,loginPage(tx),{"Set-Cookie":"vmv_mcp_tx="+cookie+"; Path=/oauth/authorize; HttpOnly; Secure; SameSite=Lax; Max-Age=600"});return true;
+    const tx=random(),cookie=random();
+    await purgeSessions(ctx);
+    await saveSession(ctx,"pending",tx,{client:d.client_id,redirect:c.redirect,state:d.state,challenge:d.code_challenge,cookieHash:hash(cookie)},1200000);
+    html(res,200,loginPage(tx),{"Set-Cookie":authorizationCookie(tx,cookie,1200)});return true;
    }
    if(p==="/oauth/authorize"&&req.method==="POST"){
     if(!limit(req,"login",8)){html(res,429,"Demasiados intentos. Abre la conexión de nuevo.");return true;}
-    const d=await body(req,"form",8192),t=pending.get(d.transaction),cookie=String(req.headers.cookie||"").match(/(?:^|;\s*)vmv_mcp_tx=([A-Za-z0-9_-]+)/)?.[1];
+    const d=await body(req,"form",8192);
+    const tx=d.transaction,t=await readSession(ctx,"pending",tx);
+    const cookie=validKey(tx)?String(req.headers.cookie||"").split(";").map(v=>v.trim()).find(v=>v.startsWith(cookieName(tx)+"="))?.split("=")[1]:null;
     const origin=req.headers.origin,site=req.headers["sec-fetch-site"];
     if(!t){html(res,400,"La sesión de autorización expiró o ya fue utilizada. Inicia una conexión nueva desde ChatGPT.");return true;}
     if(!cookie||!eq(t.cookieHash,hash(cookie))){html(res,400,"No se recibió la cookie de seguridad. Abre la conexión desde ChatGPT en el mismo navegador y permite las cookies de este sitio.");return true;}
     if((origin&&origin!=="null"&&origin!==ROOT)||site==="cross-site"||site==="same-site"){html(res,403,"Origen de autorización no permitido. Inicia una conexión nueva desde ChatGPT.");return true;}
-    if(t.busy){html(res,409,"Ya hay una autorización en curso.");return true;}t.busy=true;
-    const ok=await verifyOwner(d.owner_token);t.busy=false;if(!ok){html(res,401,loginPage(d.transaction,"No se pudo verificar el acceso. Comprueba tu token."));return true;}
-    pending.delete(d.transaction);const code=random();put(codes,hash(code),{client:t.client,redirect:t.redirect,challenge:t.challenge,exp:Date.now()+120000});
+    const ok=await verifyOwner(d.owner_token);if(!ok){html(res,401,loginPage(tx,"No se pudo verificar el acceso. Comprueba tu token."));return true;}
+    const claimed=await takeSession(ctx,"pending",tx);
+    if(!claimed){html(res,409,"La autorización ya se completó en otra ventana o expiró. Regresa a ChatGPT.");return true;}
+    const code=random();await saveSession(ctx,"code",code,{client:claimed.client,redirect:claimed.redirect,challenge:claimed.challenge},300000);
     const dest=new URL(t.redirect);dest.searchParams.set("code",code);dest.searchParams.set("state",t.state);dest.searchParams.set("iss",ROOT);
-    empty(res,303,{Location:dest.toString(),"Set-Cookie":"vmv_mcp_tx=; Path=/oauth/authorize; HttpOnly; Secure; SameSite=Lax; Max-Age=0"});return true;
+    empty(res,303,{Location:dest.toString(),"Set-Cookie":authorizationCookie(tx,"",0)});return true;
    }
    if(p==="/oauth/token"&&req.method==="POST"){
     if(!limit(req,"token",30)){oauthError(res,"temporarily_unavailable",429);return true;}
     const d=await body(req,"form",16000),cc=tokenClient(req,d);if(!cc){oauthError(res,"invalid_client",401);return true;}if(d.resource&&d.resource!==RESOURCE){oauthError(res,"invalid_target");return true;}
     if(d.grant_type==="authorization_code"){
-     const k=hash(String(d.code||"")),c=codes.get(k);
+     const c=await readSession(ctx,"code",d.code);
      if(!c||!eq(c.client,cc.id)||!eq(c.redirect,d.redirect_uri)||!/^[A-Za-z0-9._~-]{43,128}$/.test(d.code_verifier||"")||!eq(c.challenge,hash(d.code_verifier))){oauthError(res,"invalid_grant");return true;}
-     codes.delete(k);issue(res,cc.id);return true;
+     if(!await takeSession(ctx,"code",d.code)){oauthError(res,"invalid_grant");return true;}await issue(ctx,res,cc.id);return true;
     }
     if(d.grant_type==="refresh_token"){
-     const k=hash(String(d.refresh_token||"")),r=refresh.get(k);if(!r||!eq(r.client,cc.id)){oauthError(res,"invalid_grant");return true;}refresh.delete(k);issue(res,cc.id);return true;
+     const r=await readSession(ctx,"refresh",d.refresh_token);if(!r||!eq(r.client,cc.id)){oauthError(res,"invalid_grant");return true;}if(!await takeSession(ctx,"refresh",d.refresh_token)){oauthError(res,"invalid_grant");return true;}await issue(ctx,res,cc.id);return true;
     }
     oauthError(res,"unsupported_grant_type");return true;
    }
    if(p!=="/mcp"){empty(res,405,{Allow:"GET, POST"});return true;}
    if(req.headers.origin&&!["https://chatgpt.com",ROOT].includes(req.headers.origin)){reply(res,403,{error:"Origin not allowed"});return true;}
-   const bearer=String(req.headers.authorization||"").match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1],session=bearer?access.get(hash(bearer)):null;
-   if(!session||session.exp<=Date.now()||session.aud!==RESOURCE||session.scope!==SCOPE){unauthorized(res);return true;}
+   const bearer=String(req.headers.authorization||"").match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1],session=await readSession(ctx,"access",bearer);
+   if(!session||session.aud!==RESOURCE||session.scope!==SCOPE){unauthorized(res);return true;}
    if(req.method!=="POST"){empty(res,405,{Allow:"POST"});return true;}
    const d=await body(req),id=d.id;
    if(d.jsonrpc!=="2.0"||typeof d.method!=="string"||Array.isArray(d)){reply(res,400,{jsonrpc:"2.0",id:null,error:{code:-32600,message:"Invalid Request"}});return true;}
    if(id===undefined){empty(res,202);return true;}
    let out;
-   if(d.method==="initialize"){const supported=["2025-03-26","2025-06-18","2025-11-25"];out={protocolVersion:supported.includes(d.params?.protocolVersion)?d.params.protocolVersion:"2025-11-25",capabilities:{tools:{listChanged:false}},serverInfo:{name:"vmv-viral",version:"1.0.0"},instructions:"Use this private bridge to import finished MP4 files and consult the VMV Viral library. It cannot publish to Facebook."};}
+   if(d.method==="initialize"){const supported=["2025-03-26","2025-06-18","2025-11-25"];out={protocolVersion:supported.includes(d.params?.protocolVersion)?d.params.protocolVersion:"2025-11-25",capabilities:{tools:{listChanged:false}},serverInfo:{name:"vmv-viral",version:"1.1.0"},instructions:"Use this private bridge to import finished MP4 files and consult the VMV Viral library. It cannot publish to Facebook."};}
    else if(d.method==="ping")out={};
    else if(d.method==="tools/list")out={tools};
    else if(d.method==="tools/call"){try{out=await invoke(d.params?.name,d.params?.arguments||{},ctx);}catch(e){const msg=String(e?.message||"");out=result({error:/^(Adjunta|Solo se|No se recibió|El enlace|El archivo|Ya hay|El límite|No se pudo confirmar)/.test(msg)?msg.slice(0,240):"No se pudo completar la operación de VMV Viral. Comprueba la conexión o inténtalo de nuevo."},true);}}
