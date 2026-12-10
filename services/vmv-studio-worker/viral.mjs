@@ -228,3 +228,25 @@ if(req.method==="POST"&&url.pathname==="/viral/generate"){if(rendering){json(res
 if(req.method==="GET"&&parts.length===3&&parts[1]==="jobs"){if(!job){try{job=await savedJob(parts[2]);}catch{json(res,503,{error:"Base de datos no disponible"});return true;}}if(!job){json(res,404,{error:"No se encontró el video"});return true;}json(res,200,{id:job.id,state:job.state,step:job.step,duration:job.duration,questions:job.questions,socialCaption:job.socialCaption,title:job.title,coverData:job.coverData,events:job.events,videoUrl:job.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+job.id+"/video?key="+job.downloadKey:null});return true;}
 json(res,404,{error:"Not found"});return true;
 }
+
+ // Explicit operator-only smoke test. Disabled by default; no new public route.
+ async function runOperatorSmokeTest(raw){
+  try{
+   const cfg=JSON.parse(raw);
+   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cfg.requestId||"")||
+      !Number.isFinite(Date.parse(cfg.expiresAt))||Date.parse(cfg.expiresAt)<=Date.now()||
+      Date.parse(cfg.expiresAt)-Date.now()>3600000||
+      typeof cfg.topic!=="string"||!cfg.topic.trim()||cfg.topic.length>160||
+      !/^[a-zA-Z0-9]{15,32}$/.test(cfg.voiceId||"")||
+      !Object.hasOwn(videoFormats,cfg.format)||!Object.hasOwn(audienceRules,cfg.audience)||
+      (process.env.VMV_VIRAL_SECRET||"").length<32)return;
+   const existing=await db("jobs?idempotency_key=eq."+encodeURIComponent(cfg.requestId)+"&select=id,state");
+   if(existing.length){console.log("[vmv-viral] smoke test already admitted",existing[0].id,existing[0].state);return;}
+   // Invoke the existing authenticated admission route; it owns budget, concurrency and idempotency.
+   const port=Number(process.env.PORT||10000);
+   const r=await fetch("http://127.0.0.1:"+port+"/viral/generate",{method:"POST",headers:{"Content-Type":"application/json","x-vmv-viral-secret":process.env.VMV_VIRAL_SECRET},body:JSON.stringify({requestId:cfg.requestId,topic:cfg.topic,voiceId:cfg.voiceId,format:cfg.format,audience:cfg.audience}),signal:AbortSignal.timeout(20000)});
+   const d=await r.json();
+   console.log("[vmv-viral] operator smoke test",r.status,r.ok?String(d.id||"").slice(0,36):safeErr(d.error||"admission failed"));
+  }catch{console.error("[vmv-viral] operator smoke test failed before acknowledgement");}
+ }
+ if(process.env.VMV_VIRAL_SMOKE_TEST){const raw=process.env.VMV_VIRAL_SMOKE_TEST;setTimeout(()=>void runOperatorSmokeTest(raw),8000).unref();}
