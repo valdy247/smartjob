@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "2.80.0",
-    "ai": "7.0.166"
+    "ai": "7.0.166",
+    "sharp": "^0.34.5"
   }
 }
