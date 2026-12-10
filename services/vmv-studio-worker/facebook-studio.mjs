@@ -31,9 +31,11 @@ async function send(j,c){
   if(j.mode==="schedule"&&!scheduleValid(j.scheduledAt))throw Error("La hora programada debe estar al menos 10 minutos en el futuro.");
   const size=(await stat(j.file)).size;if(size!==j.size)throw Error("El archivo no está completo.");
   const fh=await open(j.file,"r");try{const head=Buffer.alloc(12);await fh.read(head,0,12,0);if(head.toString("ascii",4,8)!=="ftyp")throw Error("El archivo no parece ser un MP4 válido.");}finally{await fh.close();}
+  if(j.beforeStart)await j.beforeStart();
   const started=await graph(c,c.page+"/video_reels",{upload_phase:"start"},"POST");
   if(!/^\d+$/.test(String(started.video_id||"")))throw Error("Facebook no devolvió un ID de video.");
   j.videoId=String(started.video_id);
+  if(j.onVideoId)await j.onVideoId(j.videoId);
   const u=new URL(started.upload_url||"https://rupload.facebook.com/video-upload/"+c.version+"/"+j.videoId);
   if(u.protocol!=="https:"||u.hostname!=="rupload.facebook.com"||!u.pathname.startsWith("/video-upload/")||u.username||u.password||u.port)throw Error("Destino de carga de Facebook inválido.");
   const stream=createReadStream(j.file);
@@ -41,6 +43,7 @@ async function send(j,c){
   if(j.mode==="schedule"&&!scheduleValid(j.scheduledAt))throw Error("La hora elegida quedó demasiado próxima. Selecciona una hora posterior.");
   const payload={upload_phase:"finish",video_id:j.videoId,video_state:j.mode==="schedule"?"SCHEDULED":j.mode==="draft"?"DRAFT":"PUBLISHED",description:j.description,title:j.title,is_ai_generated:String(j.ai)};
   if(j.mode==="schedule")payload.scheduled_publish_time=String(j.scheduledAt);
+  if(j.beforeFinish)await j.beforeFinish();
   finishing=true;
   const done=await graph(c,c.page+"/video_reels",payload,"POST");
   if(done.success!==true)throw Error("Facebook no confirmó la solicitud de publicación.");
@@ -79,3 +82,5 @@ export async function handleFacebookStudio(req,res,url){
   reply(res,405,{error:"Método inválido"});return true;
  }catch(e){reply(res,e.graph?502:400,{error:e.graph?e.message:/^(Selecciona|Elige|Título|Datos|Solicitud|Bloque|Facebook no configurado)/.test(String(e.message))?e.message:"No se pudo completar la solicitud."});return true;}
 }
+
+export {config as facebookConfig, graph as facebookGraph, scheduled as facebookScheduled, send as sendFacebookReel};
