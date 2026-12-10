@@ -108,7 +108,7 @@ async function importVideo(a,ctx){
  if(!title||title.length>160||typeof caption!=="string"||caption.length>5000||typeof category!=="string"||category.length>100)throw Error("Adjunta un MP4 real y un título válido");
  console.info("[vmv-import] input="+typeof a?.file+" id="+Boolean(f.file_id)+" url="+Boolean(f.download_url));
  if(!f.download_url)return {status:"needs_file_selection",title,description:caption,category,file_id:fileIdValid(f.file_id)?f.file_id:undefined,file_name:typeof f.file_name==="string"?f.file_name.slice(0,160):undefined,message:"ChatGPT no entregó un enlace temporal. Usa el selector de archivos del plugin; no se ha importado ningún video."};
- if(!fileIdValid(f.file_id))throw Error("Adjunta un MP4 real con identificador válido");
+ // The authorized download URL, not the opaque optional file identifier, grants access. The content hash identifies the imported asset.
  if(f.mime_type&& !["video/mp4","application/octet-stream"].includes(f.mime_type))throw Error("Solo se admiten archivos MP4");
  if(f.file_name&& !/\.mp4$/i.test(f.file_name))throw Error("Solo se admiten archivos MP4");
  const u=fileUrl(f.download_url);if(importing)throw Error("Ya hay una importación en curso; inténtalo después");importing=true;
