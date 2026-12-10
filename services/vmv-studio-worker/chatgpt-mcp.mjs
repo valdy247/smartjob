@@ -54,7 +54,20 @@ function empty(res,status,extra={}){res.writeHead(status,{...headers,...extra});
 function html(res,status,body,extra={}){res.writeHead(status,{...headers,"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'","X-Frame-Options":"DENY",...extra});res.end(body);}
 function loginPage(id,message=""){return '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar VMV Viral</title><style>body{font:16px system-ui;background:#f6f3ff;color:#211d32;margin:0;padding:24px}main{max-width:440px;margin:8vh auto;background:white;border-radius:20px;padding:28px;border:1px solid #ded7ed}input,button{box-sizing:border-box;font:inherit;width:100%;padding:13px;margin-top:10px;border-radius:10px;border:1px solid #b5a9cb}button{background:#6d43ed;color:white;font-weight:bold}p{line-height:1.6}small{color:#675e79}</style><main><h1>VMV Viral</h1><p>Autoriza a ChatGPT a consultar tu biblioteca privada y guardar videos MP4. No podrá publicar ni programar contenido en Facebook.</p><p><small>Usa el mismo token privado que utilizas en VMV Viral. No lo escribas en el chat.</small></p><form method="post" action="/oauth/authorize"><input type="hidden" name="transaction" value="'+id+'"><label>Token privado de VMV Viral<input type="password" name="owner_token" autocomplete="current-password" required maxlength="1024"></label><button>Autorizar conexión</button></form><p role="alert">'+message+'</p></main></html>';}
 async function body(req,kind="json",max=64*1024){const chunks=[];let n=0;for await(const b of req){n+=b.length;if(n>max)throw Error("Request too large");chunks.push(b);}const s=Buffer.concat(chunks).toString("utf8");if(kind==="form")return Object.fromEntries(new URLSearchParams(s));return JSON.parse(s||"{}");}
-function oauthError(res,error,status=400){return reply(res,status,{error});}
+function oauthAudit(stage){console.info("[vmv-oauth] "+stage);}
+function oauthError(res,error,status=400){oauthAudit("error:"+error);return reply(res,status,{error});}
+function codeForTransaction(tx){return mac("authorization-code:"+tx);}
+function readCookie(req,tx){return validKey(tx)?String(req.headers.cookie||"").split(";").map(v=>v.trim()).find(v=>v.startsWith(cookieName(tx)+"="))?.split("=")[1]:null;}
+function callbackURL(t,code){if(!callback(t.redirect))throw Error("Invalid registered callback");const dest=new URL(t.redirect);dest.searchParams.set("code",code);dest.searchParams.set("state",t.state);dest.searchParams.set("iss",ROOT);return dest.toString();}
+function completionPage(dest){const escaped=dest.replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+return '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VMV Viral autorizado</title><style>body{font:16px system-ui;background:#f6f3ff;color:#211d32;padding:24px}main{max-width:440px;margin:8vh auto;background:white;border-radius:20px;padding:28px;border:1px solid #ded7ed}a{display:block;text-align:center;background:#6d43ed;color:white;font-weight:bold;padding:14px;border-radius:10px;text-decoration:none}p{line-height:1.6}</style><main><h1>Acceso autorizado</h1><p>VMV Viral ha validado tu acceso. Pulsa el botón para finalizar la conexión con ChatGPT en este mismo navegador.</p><a href="'+escaped+'" rel="noreferrer">Continuar a ChatGPT</a><p>Este enlace solo sirve durante cinco minutos. No vuelvas a introducir tu token.</p></main></html>';}
+async function showCompletion(ctx,req,res,tx){
+ const cookie=readCookie(req,tx),code=validKey(tx)?codeForTransaction(tx):null;
+ const rec=code?await readSession(ctx,"code",code):null;
+ if(!rec||!cookie||!eq(rec.cookieHash,hash(cookie)))return false;
+ oauthAudit("callback_page_shown");
+ html(res,200,completionPage(callbackURL(rec,code)),{"Referrer-Policy":"no-referrer"});return true;
+}
 function unauthorized(res){return reply(res,401,{error:"invalid_token"},{"WWW-Authenticate":'Bearer resource_metadata="'+ROOT+'/.well-known/oauth-protected-resource/mcp", scope="'+SCOPE+'"'});}
 async function issue(ctx,res,cid){
  const token=random(),rt=random();
@@ -129,37 +142,43 @@ export function createMcpBridge(ctx){
     reply(res,201,{client_id:cid,client_id_issued_at:Math.floor(Date.now()/1000),...(method==="none"?{}:{client_secret:clientSecret(cid),client_secret_expires_at:0}),redirect_uris:redirects,token_endpoint_auth_method:method,grant_types:["authorization_code","refresh_token"],response_types:["code"],scope:SCOPE});return true;
    }
    if(p==="/oauth/authorize"&&req.method==="GET"){
+    if(u.searchParams.has("complete")){
+     if(await showCompletion(ctx,req,res,u.searchParams.get("complete")))return true;
+     html(res,400,"El enlace de autorización ya se utilizó o expiró. Regresa a ChatGPT para comprobar la conexión.");return true;
+    }
     if(!limit(req,"authorize",20)){oauthError(res,"temporarily_unavailable",429);return true;}
     const d=Object.fromEntries(u.searchParams),c=client(d.client_id);
     if(!c||!eq(c.redirect,d.redirect_uri)||d.response_type!=="code"||d.code_challenge_method!=="S256"||!/^[A-Za-z0-9_-]{43}$/.test(d.code_challenge||"")||(d.resource&&d.resource!==RESOURCE)||(d.scope&&d.scope.split(/\s+/).some(s=>s!==SCOPE))||typeof d.state!=="string"||d.state.length>1500){oauthError(res,"invalid_request");return true;}
     const tx=random(),cookie=random();
     await purgeSessions(ctx);
     await saveSession(ctx,"pending",tx,{client:d.client_id,redirect:c.redirect,state:d.state,challenge:d.code_challenge,cookieHash:hash(cookie)},1200000);
-    html(res,200,loginPage(tx),{"Set-Cookie":authorizationCookie(tx,cookie,1200)});return true;
+    oauthAudit("pending_created");html(res,200,loginPage(tx),{"Set-Cookie":authorizationCookie(tx,cookie,1200)});return true;
    }
    if(p==="/oauth/authorize"&&req.method==="POST"){
     if(!limit(req,"login",8)){html(res,429,"Demasiados intentos. Abre la conexión de nuevo.");return true;}
     const d=await body(req,"form",8192);
     const tx=d.transaction,t=await readSession(ctx,"pending",tx);
-    const cookie=validKey(tx)?String(req.headers.cookie||"").split(";").map(v=>v.trim()).find(v=>v.startsWith(cookieName(tx)+"="))?.split("=")[1]:null;
+    const cookie=readCookie(req,tx);
     const origin=req.headers.origin,site=req.headers["sec-fetch-site"];
-    if(!t){html(res,400,"La sesión de autorización expiró o ya fue utilizada. Inicia una conexión nueva desde ChatGPT.");return true;}
+    if(!t){
+     if(await showCompletion(ctx,req,res,tx))return true;
+     oauthAudit("pending_missing");html(res,400,"La sesión de autorización expiró o ya fue utilizada. Regresa a ChatGPT para comprobar la conexión.");return true;
+    }
     if(!cookie||!eq(t.cookieHash,hash(cookie))){html(res,400,"No se recibió la cookie de seguridad. Abre la conexión desde ChatGPT en el mismo navegador y permite las cookies de este sitio.");return true;}
     if((origin&&origin!=="null"&&origin!==ROOT)||site==="cross-site"||site==="same-site"){html(res,403,"Origen de autorización no permitido. Inicia una conexión nueva desde ChatGPT.");return true;}
     const ok=await verifyOwner(d.owner_token);if(!ok){html(res,401,loginPage(tx,"No se pudo verificar el acceso. Comprueba tu token."));return true;}
     const claimed=await takeSession(ctx,"pending",tx);
-    if(!claimed){html(res,409,"La autorización ya se completó en otra ventana o expiró. Regresa a ChatGPT.");return true;}
-    const code=random();await saveSession(ctx,"code",code,{client:claimed.client,redirect:claimed.redirect,challenge:claimed.challenge},300000);
-    const dest=new URL(t.redirect);dest.searchParams.set("code",code);dest.searchParams.set("state",t.state);dest.searchParams.set("iss",ROOT);
-    empty(res,303,{Location:dest.toString(),"Set-Cookie":authorizationCookie(tx,"",0)});return true;
+    if(!claimed){if(await showCompletion(ctx,req,res,tx))return true;html(res,409,"La autorización ya se completó en otra ventana o expiró. Regresa a ChatGPT.");return true;}
+    const code=codeForTransaction(tx);await saveSession(ctx,"code",code,{client:claimed.client,redirect:claimed.redirect,challenge:claimed.challenge,state:claimed.state,cookieHash:claimed.cookieHash},300000);
+    oauthAudit("code_issued");empty(res,303,{Location:ROOT+"/oauth/authorize?complete="+encodeURIComponent(tx)});return true;
    }
    if(p==="/oauth/token"&&req.method==="POST"){
     if(!limit(req,"token",30)){oauthError(res,"temporarily_unavailable",429);return true;}
-    const d=await body(req,"form",16000),cc=tokenClient(req,d);if(!cc){oauthError(res,"invalid_client",401);return true;}if(d.resource&&d.resource!==RESOURCE){oauthError(res,"invalid_target");return true;}
+    const d=await body(req,"form",16000),cc=tokenClient(req,d);oauthAudit("token_request");if(!cc){oauthError(res,"invalid_client",401);return true;}if(d.resource&&d.resource!==RESOURCE){oauthError(res,"invalid_target");return true;}
     if(d.grant_type==="authorization_code"){
      const c=await readSession(ctx,"code",d.code);
-     if(!c||!eq(c.client,cc.id)||!eq(c.redirect,d.redirect_uri)||!/^[A-Za-z0-9._~-]{43,128}$/.test(d.code_verifier||"")||!eq(c.challenge,hash(d.code_verifier))){oauthError(res,"invalid_grant");return true;}
-     if(!await takeSession(ctx,"code",d.code)){oauthError(res,"invalid_grant");return true;}await issue(ctx,res,cc.id);return true;
+     if(!c||!eq(c.client,cc.id)||!eq(c.redirect,d.redirect_uri)||!/^[A-Za-z0-9._~-]{43,128}$/.test(d.code_verifier||"")||!eq(c.challenge,hash(d.code_verifier))){oauthAudit(!c?"code_missing":!eq(c.client,cc.id)?"client_mismatch":!eq(c.redirect,d.redirect_uri)?"redirect_mismatch":"pkce_mismatch");oauthError(res,"invalid_grant");return true;}
+     if(!await takeSession(ctx,"code",d.code)){oauthError(res,"invalid_grant");return true;}await issue(ctx,res,cc.id);oauthAudit("code_exchanged");return true;
     }
     if(d.grant_type==="refresh_token"){
      const r=await readSession(ctx,"refresh",d.refresh_token);if(!r||!eq(r.client,cc.id)){oauthError(res,"invalid_grant");return true;}if(!await takeSession(ctx,"refresh",d.refresh_token)){oauthError(res,"invalid_grant");return true;}await issue(ctx,res,cc.id);return true;
@@ -175,7 +194,7 @@ export function createMcpBridge(ctx){
    if(d.jsonrpc!=="2.0"||typeof d.method!=="string"||Array.isArray(d)){reply(res,400,{jsonrpc:"2.0",id:null,error:{code:-32600,message:"Invalid Request"}});return true;}
    if(id===undefined){empty(res,202);return true;}
    let out;
-   if(d.method==="initialize"){const supported=["2025-03-26","2025-06-18","2025-11-25"];out={protocolVersion:supported.includes(d.params?.protocolVersion)?d.params.protocolVersion:"2025-11-25",capabilities:{tools:{listChanged:false}},serverInfo:{name:"vmv-viral",version:"1.1.0"},instructions:"Use this private bridge to import finished MP4 files and consult the VMV Viral library. It cannot publish to Facebook."};}
+   if(d.method==="initialize"){oauthAudit("mcp_initialized");const supported=["2025-03-26","2025-06-18","2025-11-25"];out={protocolVersion:supported.includes(d.params?.protocolVersion)?d.params.protocolVersion:"2025-11-25",capabilities:{tools:{listChanged:false}},serverInfo:{name:"vmv-viral",version:"1.2.0"},instructions:"Use this private bridge to import finished MP4 files and consult the VMV Viral library. It cannot publish to Facebook."};}
    else if(d.method==="ping")out={};
    else if(d.method==="tools/list")out={tools};
    else if(d.method==="tools/call"){try{out=await invoke(d.params?.name,d.params?.arguments||{},ctx);}catch(e){const msg=String(e?.message||"");out=result({error:/^(Adjunta|Solo se|No se recibió|El enlace|El archivo|Ya hay|El límite|No se pudo confirmar)/.test(msg)?msg.slice(0,240):"No se pudo completar la operación de VMV Viral. Comprueba la conexión o inténtalo de nuevo."},true);}}
