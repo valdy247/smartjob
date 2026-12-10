@@ -1,3 +1,4 @@
+import {alignNarration} from "./speech-alignment.mjs";
 import {handleFacebookStudio} from "./facebook-studio.mjs";
 import sharp from "sharp";
 import {createServer as unused} from "node:http";
@@ -36,17 +37,32 @@ async function body(req){let raw="",length=0;for await(const chunk of req){lengt
 async function command(exe,args,timeout=240000){if(exe==="ffmpeg"){const limited=["-filter_threads","1","-filter_complex_threads","1"];for(const arg of args){if(arg==="-i")limited.push("-threads","1");limited.push(arg);}limited.splice(limited.length-1,0,"-threads","1");args=limited;}return new Promise((resolve,reject)=>{const p=spawn(exe,args,{stdio:["ignore","ignore","pipe"]});let err="",done=false;const timer=setTimeout(()=>p.kill("SIGKILL"),timeout);p.stderr.on("data",b=>err=(err+b.toString()).slice(-1100));p.on("error",e=>{if(done)return;done=true;clearTimeout(timer);reject(e);});p.on("close",n=>{if(done)return;done=true;clearTimeout(timer);n===0?resolve():reject(Error(exe+" error "+n+" "+err.slice(-200)));});});}
 async function duration(file){return new Promise((resolve,reject)=>{const p=spawn("ffprobe",["-v","error","-show_entries","format=duration","-of","default=nw=1:nk=1",file]);let s="";p.stdout.on("data",b=>s+=b);p.on("error",reject);p.on("close",n=>{const d=Number(s);n===0&&d>0?resolve(d):reject(Error("invalid audio duration"));});});}
 async function voice(text,voiceId,file){const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+encodeURIComponent(voiceId)+"?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json",Accept:"audio/mpeg"},body:JSON.stringify({text,model_id:"eleven_v4",language_code:"es"}),signal:AbortSignal.timeout(120000)});if(!r.ok)throw Error("ElevenLabs "+r.status+" "+(await r.text()).slice(0,100));const b=Buffer.from(await r.arrayBuffer());if(b.length<1000||b.length>2500000)throw Error("Invalid voice result");await writeFile(file,b);return Math.max(.7,await duration(file));}
-async function continuousVoice(parts,voiceId,dir){
+async function realSilences(file){
+ return new Promise((resolve,reject)=>{
+  const p=spawn("ffmpeg",["-hide_banner","-nostats","-i",file,"-af","silencedetect=noise=-35dB:d=0.08","-f","null","-"],{stdio:["ignore","ignore","pipe"]});let log="";
+  const timer=setTimeout(()=>p.kill("SIGKILL"),30000);
+  p.stderr.on("data",b=>{log+=b.toString();if(log.length>200000)p.kill("SIGKILL");});
+  p.on("error",e=>{clearTimeout(timer);reject(e);});
+  p.on("close",code=>{clearTimeout(timer);if(code!==0)return reject(Error("No se pudo medir el silencio de la voz"));const out=[];let a=null;for(const m of log.matchAll(/silence_(start|end):\s*([0-9.]+)/g)){if(m[1]==="start")a=Number(m[2]);else if(a!==null){out.push([a,Number(m[2])]);a=null;}}resolve(out);});
+ });
+}
+async function narrationWithCuts(parts,voiceId,dir){
  const tags={intro:"[excited]",question:"[curious]",answer:"[surprised]",outro:"[playfully]"};
- let text="";const spans=[];
- for(const p of parts){if(text)text+="\n";text+=tags[p.type]+" ";const start=text.length;text+=p.spoken;spans.push({start,end:text.length});}
- const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+encodeURIComponent(voiceId)+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text,model_id:"eleven_v4",language_code:"es"}),signal:AbortSignal.timeout(120000)});
- if(!r.ok)throw Error("Narración continua ElevenLabs "+r.status);
- const d=await r.json(),a=d.alignment;
- if(!d.audio_base64||!a||!Array.isArray(a.characters)||a.characters.join("")!==text||!Array.isArray(a.character_start_times_seconds)||!Array.isArray(a.character_end_times_seconds))throw Error("No se pudo sincronizar la narración continua");
- const full=path.join(dir,"continuous.mp3");await writeFile(full,Buffer.from(d.audio_base64,"base64"));const total=await duration(full);
- const cuts=[0];for(let i=1;i<spans.length;i++){const left=a.character_end_times_seconds[spans[i-1].end-1],right=a.character_start_times_seconds[spans[i].start];const cut=(left+right)/2;if(!Number.isFinite(cut)||cut<=cuts.at(-1)||cut>=total)throw Error("Sincronización de voz inválida");cuts.push(cut);}cuts.push(total);
- for(let i=0;i<parts.length;i++){const p=parts[i];p.file=path.join(dir,"voice-"+i+".mp3");await command("ffmpeg",["-y","-i",full,"-ss",cuts[i].toFixed(4),"-t",(cuts[i+1]-cuts[i]).toFixed(4),"-c:a","libmp3lame","-q:a","3",p.file],30000);p.duration=await duration(p.file);}
+ const full=path.join(dir,"continuous.mp3"),wav=path.join(dir,"continuous.wav");
+ const text=parts.map(p=>tags[p.type]+" "+p.spoken).join(" ");
+ await voice(text,voiceId,full);
+ await command("ffmpeg",["-y","-i",full,"-vn","-ac","1","-ar","44100","-c:a","pcm_s16le",wav],30000);
+ const total=await duration(wav);
+ await reserveCall("ElevenLabs",.03,{operation:"scribe_v2 word timestamps",basis:"estimated"});
+ const form=new FormData();form.append("model_id","scribe_v2");form.append("language_code","es");form.append("timestamps_granularity","word");form.append("tag_audio_events","false");form.append("file",new Blob([await readFile(full)],{type:"audio/mpeg"}),"voice.mp3");
+ const r=await fetch("https://api.elevenlabs.io/v1/speech-to-text",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY},body:form,signal:AbortSignal.timeout(120000)});
+ if(!r.ok)throw Error("Scribe no disponible ("+r.status+")");
+ const d=await r.json();const alignment=alignNarration(parts.map(p=>p.spoken),d.words,total,await realSilences(wav));return {full,wav,...alignment};
+}
+async function continuousVoice(parts,voiceId,dir){
+ const {wav,cuts}=await narrationWithCuts(parts,voiceId,dir);
+ const samples=cuts.map(t=>Math.round(t*44100));
+ for(let i=0;i<parts.length;i++){const p=parts[i];p.file=path.join(dir,"voice-"+i+".wav");await command("ffmpeg",["-y","-i",wav,"-af","atrim=start_sample="+samples[i]+":end_sample="+samples[i+1]+",asetpts=PTS-STARTPTS","-ac","1","-ar","44100","-c:a","pcm_s16le",p.file],30000);p.duration=await duration(p.file);}
 }
 async function visualCheck(bytes,context){
  const small=await sharp(bytes).resize(384,384,{fit:"inside"}).jpeg({quality:70}).toBuffer();
@@ -203,8 +219,8 @@ const speeches=[{type:"intro",text:script.hook,i:1}];for(let i=0;i<3;i++){if(qui
 job.step="Normalizando narración en español";await spokenScript(speeches);job.step="Generando narración";await continuousVoice(speeches,job.voiceId,dir);
 job.step="Director de producción: storyboard sincronizado";script.storyboard=speeches.map((part,index)=>({index,type:part.type,scene:part.i,narration:part.spoken||part.text,duration:part.duration,imagePrompt:part.type==="answer"?questions[part.i-1].imagePrompt:null,layout:quiz?"cartoon":"cinematic",transition:"cut",countdown:part.type==="question"?3:0}));await db("videos?id=eq."+job.id,"PATCH",{script,status:"rendering"});job.step="Preparando escenas";const images=[],audios=[],sceneFrames=[];let seconds=0;const palette=Math.floor(Math.random()*8);
 async function frame(type,i,q,a,p,dur,audio,num){const first=images.length;const count=Math.max(1,Math.ceil(dur*10));for(let k=0;k<count;k++){const f=path.join(dir,"frame-"+images.length+".png");await writeFile(f,!quiz&&type==="intro"&&k<6?await sharp(cover).resize(SIZE.width,SIZE.height).png().toBuffer():await (quiz?slide(type,i,q,a,p,num,k/10,palette,questions[i-1]?.options||[],format):cinematicSlide(type,i,q,a,p||cover,k/10,format)));if(!quiz)await sharp(await readFile(f)).resize(SIZE.width,SIZE.height).png().toFile(f+".scaled.png").then(async()=>{await rm(f);await import("node:fs/promises").then(x=>x.rename(f+".scaled.png",f));});images.push({file:f,duration:dur/count});}sceneFrames.push({type,i,q,a,p,dur,num,first,count});if(audio)audios.push(audio);seconds+=dur;}
-await command("ffmpeg",["-y","-f","lavfi","-i","aevalsrc=0.24*sin(2*PI*1050*t)*exp(-18*mod(t\\,1))*lt(mod(t\\,1)\\,0.18):s=44100:d=3","-c:a","libmp3lame","-q:a","4",path.join(dir,"ticks.mp3")],30000);
-for(const part of speeches){const question=questions[part.i-1];await frame(part.type,part.i,["intro","outro"].includes(part.type)?part.text:question?.question||"",part.type==="answer"?(quiz?part.text:[question.answer,question.explanation].filter(Boolean).join(". ")):question?.answer||"",part.type==="answer"?photos[part.i-1]:null,part.duration,part.file);if(part.type==="question"){for(const n of [3,2,1])await frame("count",part.i,question.question,"",null,1,null,n);audios.push(path.join(dir,"ticks.mp3"));}}
+await command("ffmpeg",["-y","-f","lavfi","-i","aevalsrc=0.24*sin(2*PI*1050*t)*exp(-18*mod(t\\,1))*lt(mod(t\\,1)\\,0.18):s=44100:d=3","-c:a","pcm_s16le","-ac","1","-ar","44100",path.join(dir,"ticks.wav")],30000);
+for(const part of speeches){const question=questions[part.i-1];await frame(part.type,part.i,["intro","outro"].includes(part.type)?part.text:question?.question||"",part.type==="answer"?(quiz?part.text:[question.answer,question.explanation].filter(Boolean).join(". ")):question?.answer||"",part.type==="answer"?photos[part.i-1]:null,part.duration,part.file);if(part.type==="question"){for(const n of [3,2,1])await frame("count",part.i,question.question,"",null,1,null,n);audios.push(path.join(dir,"ticks.wav"));}}
 const audioList=path.join(dir,"audio.txt");await writeFile(audioList,audios.map(x=>"file '"+x.replace(/'/g,"")+"'").join("\n")+"\n");
 const joined=path.join(dir,"voice.m4a");await command("ffmpeg",["-y","-f","concat","-safe","0","-i",audioList,"-c:a","aac","-b:a","112k",joined],120000);
 const slideList=path.join(dir,"slides.ffconcat");const video=path.join(dir,"VMV-Viral-"+job.id+".mp4");async function renderFinal(){await writeFile(slideList,"ffconcat version 1.0\n"+images.map(x=>"file '"+x.file.replace(/'/g,"")+"'\nduration "+x.duration.toFixed(5)+"\n").join("")+"file '"+images.at(-1).file+"'\n");
