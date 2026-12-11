@@ -20,13 +20,18 @@ export function validateCinema(a){
  const caption=a.caption??"";if(typeof caption!=="string"||caption.length>2500)throw Error("Descripción social inválida.");
  return {requestId:a.requestId.toLowerCase(),title:a.title.trim(),visualMode:"cinema",characters,dialogue,scenePrompt:a.scenePrompt.trim(),caption,voiceId:"cinema-dialogue",narration,scenes:[{speech:narration,imagePrompt:a.scenePrompt.trim()}]};
 }
+export function cartoon2D(spec){return spec.characters.every(c=>/\b2D\b/i.test(c.description)&&/cartoon|stick.figure|hand.drawn/i.test(c.description));}
+export function characterReferencePrompt(spec,c){
+ const style=cartoon2D(spec)?"Original fictional adult human cartoon character in flat hand-drawn 2D cel animation. Clean dark ink outlines, flat warm colors, exact facial design and hair silhouette, no fruit, no 3D, no photorealism.":"Original fictional adult anthropomorphic fruit character, premium expressive 3D animation.";
+ return style+" Full body in neutral T-pose, isolated light gray background, clearly visible face and mouth, no words. "+c.description;
+}
 export function cinemaRequest(spec,refs,audioUrl,segments,seconds){
  if(refs.length!==2||!Array.isArray(segments)||segments.length!==spec.dialogue.length||!Number.isInteger(seconds)||seconds<8||seconds>12)throw Error("Solicitud dirigida Cinema: referencias o tiempos inválidos.");
  const turns=spec.dialogue.map((d,i)=>{
   const s=segments[i];if(!Number.isFinite(s.start_time_seconds)||!Number.isFinite(s.end_time_seconds)||s.start_time_seconds<0||s.end_time_seconds<=s.start_time_seconds||s.end_time_seconds>seconds||s.dialogue_input_index!==i||s.voice_id!==spec.characters[d.speaker].voiceId||(i&&s.start_time_seconds<segments[i-1].end_time_seconds-.1))throw Error("Solicitud dirigida Cinema: marcas de diálogo inválidas.");
   return s.start_time_seconds.toFixed(2)+"–"+s.end_time_seconds.toFixed(2)+"s: only "+spec.characters[d.speaker].name+" from [Image "+(d.speaker+1)+"] speaks in Latin American Spanish: \""+d.text+"\". Other character listens with mouth closed.";
  });
- return {model:CINEMA_MODEL,prompt:["A single coherent 3D animated film scene featuring two fictional anthropomorphic fruit characters. Identity references: "+spec.characters.map((c,i)=>c.name+" [Image "+(i+1)+"] "+c.description).join("; "),spec.scenePrompt,"Use the reference audio as the dialogue timing and voice guide. "+turns.join(" "), "Maintain faces, colors and costumes, convincing mouth articulation only for the active speaker, natural reactions, no extra words, no narrator, no captions or lettering. Keep dialogue audible and no music over speech."].join(" "),duration:seconds,resolution:"1280x720",aspectRatio:"9:16",generateAudio:true,inputReferences:refs.map(data=>({data,mediaType:"image/jpeg"})),providerOptions:{bytedance:{referenceAudio:[audioUrl],pollTimeoutMs:600000,pollIntervalMs:5000}},maxRetries:0};
+ return {model:CINEMA_MODEL,prompt:[(cartoon2D(spec)?"A single coherent flat hand-drawn 2D cartoon comedy scene featuring two original fictional adult human characters. No fruit, 3D or live action. Treat both supplied character images as locked model sheets: preserve the exact face outlines, eye spacing, hair silhouette, outfits and body proportions throughout; only expressions and limb poses may change. Keep the camera in one continuous two-shot and never redraw or morph the faces. Identity references: ":"A single coherent 3D animated film scene featuring two fictional anthropomorphic fruit characters. Identity references: ")+spec.characters.map((c,i)=>c.name+" [Image "+(i+1)+"] "+c.description).join("; "),spec.scenePrompt,"Use the reference audio as the dialogue timing and voice guide. "+turns.join(" "), "Maintain faces, colors and costumes, convincing mouth articulation only for the active speaker, natural reactions, no extra words, no narrator, no captions or lettering. Keep dialogue audible and no music over speech."].join(" "),duration:seconds,resolution:"1280x720",aspectRatio:"9:16",generateAudio:true,inputReferences:refs.map(data=>({data,mediaType:"image/jpeg"})),providerOptions:{bytedance:{referenceAudio:[audioUrl],pollTimeoutMs:600000,pollIntervalMs:5000}},maxRetries:0};
 }
 export async function privateRefs(){
  const client=createClient(process.env.VMV_SUPABASE_URL,process.env.VMV_SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
@@ -61,7 +66,7 @@ export async function renderCinemaPilot(spec,dir,deps){
  for(let i=0;i<2;i++){
   progress("Escena 1/1: referencia visual "+(i+1)+"/2");
   const priorKey=reusableCinemaRefs?.[i],priorUrl=priorKey?await refs.sign(priorKey):null;if(priorUrl){referenceKeys.push(priorKey);imageUrls.push(priorUrl);continue;}
-  const c=spec.characters[i],image=await fluxImage("Original fictional adult anthropomorphic fruit character, premium expressive 3D animation, full body in neutral T-pose, isolated light gray background, clearly visible face and mouth, no words. "+c.description,720,1280);
+  const c=spec.characters[i],image=await fluxImage(characterReferencePrompt(spec,c),720,1280);
   const key=jobId+"/character-"+i+".jpg";referenceKeys.push(key);imageUrls.push(await refs.put(key,image,"image/jpeg"));
  }
  const args=cinemaRequest(spec,imageUrls,audioUrl,segments,seconds);

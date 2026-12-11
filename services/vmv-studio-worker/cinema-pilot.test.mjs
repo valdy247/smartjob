@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {validateCinema,cinemaRequest,dialogueMatch,CINEMA_MODEL} from "./cinema-pilot.mjs";
+import {validateCinema,cinemaRequest,dialogueMatch,CINEMA_MODEL,characterReferencePrompt,cartoon2D} from "./cinema-pilot.mjs";
 import {validateDirected,fingerprintDirected} from "./directed-render.mjs";
 import {createMcpBridge,progressToolMetadata} from "./chatgpt-mcp.mjs";
 import {Readable} from "node:stream";
@@ -39,3 +39,5 @@ test("Cinema production uses existing production grant, not a library-only grant
   assert.deepEqual(progressToolMetadata().find(t=>t.name==="vmv_render_cinema_pilot").securitySchemes[0].scopes,["vmv:library","vmv:produce"]);
  }finally{if(old===undefined)delete process.env.VMV_VIRAL_SECRET;else process.env.VMV_VIRAL_SECRET=old;}
 });
+
+test("2D cartoon characters use locked flat human references instead of fruit prompts",()=>{const s=validateCinema({...a,characters:a.characters.map((c,i)=>({...c,description:"Original human 2D cartoon character, round head, dark outlines and "+(i?"coral":"teal")+" shirt."}))});assert.equal(cartoon2D(s),true);assert.match(characterReferencePrompt(s,s.characters[0]),/flat hand-drawn 2D/);assert.match(cinemaRequest(s,["a","b"],"c",segments,8).prompt,/locked model sheets/);assert.match(characterReferencePrompt(spec,spec.characters[0]),/anthropomorphic fruit/);});
