@@ -294,6 +294,18 @@ if(url.pathname==="/viral/health"){let database=false;try{await db("settings?sel
 prune();const parts=url.pathname.split("/").filter(Boolean);let job=jobs.get(parts[2]);
 if(parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&req.method==="GET"){if(!job){try{job=await savedJob(parts[2]);}catch{}}if(!job||job.state!=="ready"||job.downloadKey!==url.searchParams.get("key")){json(res,404,{error:"Video no disponible"});return true;}if(!job.video){try{const r=await fetch(process.env.VMV_SUPABASE_URL+"/storage/v1/object/authenticated/vmv-viral-media/"+job.id+".mp4",{headers:dbHeaders(),signal:AbortSignal.timeout(60000)});if(!r.ok)throw Error("storage");const b=Buffer.from(await r.arrayBuffer());res.writeHead(200,{"Content-Type":"video/mp4","Content-Length":b.length,"Content-Disposition":'attachment; filename="'+videoFilename(job.topic)+'"',"Cache-Control":"private, no-store"});res.end(b);}catch{json(res,502,{error:"Video no disponible"});}return true;}const fs=await import("node:fs");res.writeHead(200,{"Content-Type":"video/mp4","Content-Length":job.bytes,"Content-Disposition":'attachment; filename="'+videoFilename(job.topic)+'"',"Cache-Control":"private, no-store"});fs.createReadStream(job.video).pipe(res);return true;}
 if(!auth(req)){json(res,401,{error:"Unauthorized"});return true;}
+// Server-only store for authenticated, encrypted YouTube credentials.
+if(url.pathname==="/viral/youtube-connection"){
+ try{
+  if(req.method==="GET"){const rows=await db("youtube_connection?id=eq.true&select=encrypted_grant");json(res,200,{encryptedGrant:rows[0]?.encrypted_grant??null});}
+  else if(req.method==="POST"){const input=await body(req);const value=input.encryptedGrant;
+   if(typeof value!=="string"||value.length<60||value.length>16000||!/^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)){json(res,400,{error:"Invalid encrypted grant"});return true;}
+   const rows=await db("youtube_connection?id=eq.true","PATCH",{encrypted_grant:value,updated_at:new Date().toISOString()});if(rows.length!==1)throw Error("Vault unavailable");json(res,200,{saved:true});
+  }else if(req.method==="DELETE"){await db("youtube_connection?id=eq.true","PATCH",{encrypted_grant:null,updated_at:new Date().toISOString()});json(res,200,{deleted:true});}
+  else json(res,405,{error:"Method not allowed"});
+ }catch{json(res,503,{error:"YouTube vault unavailable"});}
+ return true;
+}
 if(await handleGPTPlan(req,res,url))return true;
 if(await handleFacebookStudio(req,res,url))return true;
 if(req.method==="GET"&&url.pathname==="/viral/library"){try{const rows=await db("videos?select=id,created_at,topic,status,script,metadata,media_path&order=created_at.desc&limit=100");const records=await db("jobs?select=id,state,data&order=created_at.desc&limit=100");const byId=new Map(records.map(j=>[j.id,j]));json(res,200,{videos:rows.map(v=>({...v,coverData:byId.get(v.id)?.data?.coverData,videoUrl:v.status==="ready"&&byId.get(v.id)?.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+v.id+"/video?key="+byId.get(v.id).data.downloadKey:null}))});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
