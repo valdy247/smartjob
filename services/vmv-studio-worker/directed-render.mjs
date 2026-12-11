@@ -12,6 +12,17 @@ const moves=["push","pull","pan-left","pan-right","still"];
 function field(v,min,max){return typeof v==="string"&&v.trim().length>=min&&v.trim().length<=max&&!/[\u0000-\u001f\u007f{}\\]/u.test(v);}
 export function validateDirected(a){
  if(!a||!directedId(a.requestId)||!field(a.title,3,160)||!Array.isArray(a.scenes)||a.scenes.length<3||a.scenes.length>15)throw Error("Solicitud dirigida inválida: título, UUID y 3–15 escenas.");
+ // Backwards-compatible explicit vector scene transport for older MCP clients.
+ const prefix="VMV-STICKMAN-V1:";
+ const legacy=a.scenes.some(s=>typeof s?.imagePrompt==="string"&&s.imagePrompt.startsWith(prefix));
+ if(legacy){
+  if(a.visualMode&&a.visualMode!=="stickman")throw Error("Modo visual incompatible.");
+  a={...a,visualMode:"stickman",scenes:a.scenes.map(s=>{
+   if(typeof s?.imagePrompt!=="string"||!s.imagePrompt.startsWith(prefix)||s.imagePrompt.length>650)throw Error("Todas las escenas Stickman requieren datos vectoriales.");
+   let vector;try{vector=JSON.parse(s.imagePrompt.slice(prefix.length));}catch{throw Error("Datos vectoriales inválidos.");}
+   return {...s,vector};
+  })};
+ }
  const visualMode=a.visualMode??"illustration";
  if(!["illustration","stickman"].includes(visualMode))throw Error("Modo visual inválido.");
  const scenes=a.scenes.map(s=>{

@@ -34,3 +34,14 @@ test("Real fixed-camera vector render produces moving 720x1280 H.264 frames at 3
   assert.equal(hashes.length,30);assert.ok(new Set(hashes).size>15,"fixed camera should still show independently moving actors");
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test("legacy client uses explicit vector transport, never silently falls back to illustrations",()=>{
+ const vector={background:"plain",actors:[{kind:"human",action:"walk",x:150,y:800,toX:500}]};
+ const base={requestId:"a4a44c70-64d2-45c7-9f40-610f61bd4748",title:"Prueba Stickman",scenes:Array.from({length:3},()=>({narration:"El personaje camina por la calle.",imagePrompt:"VMV-STICKMAN-V1:"+JSON.stringify(vector),motion:"still"}))};
+ const spec=validateDirected(base);
+ assert.equal(spec.visualMode,"stickman");
+ assert.deepEqual(spec.scenes[0].vector,validateVectorScene(vector));
+ assert.throws(()=>validateDirected({...base,visualMode:"illustration"}));
+ assert.throws(()=>validateDirected({...base,scenes:[base.scenes[0],{...base.scenes[1],imagePrompt:"una imagen normal"},base.scenes[2]]}));
+ assert.throws(()=>validateDirected({...base,scenes:base.scenes.map(s=>({...s,imagePrompt:"VMV-STICKMAN-V1:invalid"}))}));
+});
