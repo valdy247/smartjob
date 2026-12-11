@@ -3,7 +3,7 @@ import {experimental_generateVideo as generateVideo} from "ai";
 import {writeFile,stat,readFile} from "node:fs/promises";
 import {createHash} from "node:crypto";
 import path from "node:path";
-export const CINEMA_MODEL="bytedance/seedance-2.0-fast";
+export const CINEMA_MODEL="bytedance/seedance-2.0-mini";
 export const CINEMA_BUCKET="vmv-cinema-refs";
 const safeText=(v,min,max)=>typeof v==="string"&&v.trim().length>=min&&v.trim().length<=max&&!/[\u0000-\u001f\u007f{}\\]/u.test(v);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -34,7 +34,7 @@ export async function privateRefs(){
  if(b.error){const made=await client.storage.createBucket(CINEMA_BUCKET,{public:false,allowedMimeTypes:["image/jpeg","audio/mpeg"],fileSizeLimit:5000000});if(made.error&&!/already|duplicate/i.test(made.error.message))throw Error("Cinema: almacenamiento de referencias no disponible.");b=await client.storage.getBucket(CINEMA_BUCKET);}
  if(b.error||!b.data||b.data.public!==false)throw Error("Cinema: el almacenamiento debe ser privado.");
  const bucket=client.storage.from(CINEMA_BUCKET);
- return {put:async(key,bytes,mime)=>{if(bytes.length<1000||bytes.length>5000000)throw Error("Cinema: referencia inválida.");const up=await bucket.upload(key,bytes,{contentType:mime,upsert:false});if(up.error)throw Error("Cinema: no se guardó la referencia.");const signed=await bucket.createSignedUrl(key,1800);if(signed.error||!signed.data?.signedUrl)throw Error("Cinema: no se pudo firmar la referencia.");return signed.data.signedUrl;}};
+ return {sign:async(key)=>{if(!/^[0-9a-f-]{36}\/character-[01]\.jpg$/i.test(key))throw Error("Cinema: referencia no válida.");const s=await bucket.createSignedUrl(key,1800);return s.error?null:s.data?.signedUrl||null;},put:async(key,bytes,mime)=>{if(bytes.length<1000||bytes.length>5000000)throw Error("Cinema: referencia inválida.");const up=await bucket.upload(key,bytes,{contentType:mime,upsert:false});if(up.error)throw Error("Cinema: no se guardó la referencia.");const signed=await bucket.createSignedUrl(key,1800);if(signed.error||!signed.data?.signedUrl)throw Error("Cinema: no se pudo firmar la referencia.");return signed.data.signedUrl;}};
 }
 const norm=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9 ]/g," ").trim().split(/\s+/).filter(Boolean);
 export function dialogueMatch(expected,actual){
@@ -44,7 +44,7 @@ export function dialogueMatch(expected,actual){
  return Math.max(0,1-row[b.length]/Math.max(a.length,b.length));
 }
 export async function renderCinemaPilot(spec,dir,deps){
- const {paidFetch,fluxImage,command,duration,progress,reserveCall,jobId}=deps;
+ const {paidFetch,fluxImage,command,duration,progress,reserveCall,jobId,reusableCinemaRefs}=deps;
  const refs=await privateRefs();
  progress("Escena 1/1: preparando voces del diálogo");
  const response=await paidFetch("https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({inputs:spec.dialogue.map(d=>({text:d.text,voice_id:spec.characters[d.speaker].voiceId})),model_id:"eleven_v3",language_code:"es"}),signal:AbortSignal.timeout(120000)});
@@ -60,13 +60,14 @@ export async function renderCinemaPilot(spec,dir,deps){
  const imageUrls=[],referenceKeys=[];
  for(let i=0;i<2;i++){
   progress("Escena 1/1: referencia visual "+(i+1)+"/2");
+  const priorKey=reusableCinemaRefs?.[i],priorUrl=priorKey?await refs.sign(priorKey):null;if(priorUrl){referenceKeys.push(priorKey);imageUrls.push(priorUrl);continue;}
   const c=spec.characters[i],image=await fluxImage("Original fictional adult anthropomorphic fruit character, premium expressive 3D animation, full body in neutral T-pose, isolated light gray background, clearly visible face and mouth, no words. "+c.description,720,1280);
   const key=jobId+"/character-"+i+".jpg";referenceKeys.push(key);imageUrls.push(await refs.put(key,image,"image/jpeg"));
  }
  const args=cinemaRequest(spec,imageUrls,audioUrl,segments,seconds);
- progress("Escena 1/1: Seedance 2.0 animando diálogo y labios");
+ progress("Escena 1/1: Seedance 2.0 Mini animando diálogo y labios");
  // Conservative allowance, not a guaranteed invoice amount. One paid request only.
- await reserveCall("AI Gateway",2.5,{model:CINEMA_MODEL,seconds,basis:"pilot reservation; actual provider usage varies"});
+ await reserveCall("AI Gateway",1.5,{model:CINEMA_MODEL,seconds,basis:"pilot reservation; actual provider usage varies"});
  let result;try{result=await generateVideo(args);}catch{throw Error("Cinema: Seedance 2.0 no completó el video. Consulta el presupuesto antes de reintentar.");}
  const bytes=result.videos?.[0]?.uint8Array;if(!bytes?.length||bytes.length>50*1024*1024)throw Error("Cinema: video inválido.");
  const raw=path.join(dir,"cinema-raw.mp4"),video=path.join(dir,"directed.mp4"),voice=path.join(dir,"actual.mp3");
@@ -84,7 +85,7 @@ export async function renderCinemaPilot(spec,dir,deps){
  if(!tr.ok)throw Error("Cinema: auditoría de diálogo no disponible.");
  const text=(await tr.json()).text,match=dialogueMatch(spec.narration,text);
  // Keep reviewable video even if wording differs; never declare lips verified.
- const review={transcript:text,expected:spec.narration,wordSimilarity:match,dialoguePass:match>=.85,lipSyncVerified:false,characterContinuityVerified:false,requiresHumanReview:true,referenceKeys,audioKey,voiceSegments:segments.map(s=>({turn:s.dialogue_input_index,speaker:spec.dialogue[s.dialogue_input_index].speaker,start:s.start_time_seconds,end:s.end_time_seconds}))};
+ const review={model:CINEMA_MODEL,transcript:text,expected:spec.narration,wordSimilarity:match,dialoguePass:match>=.85,lipSyncVerified:false,characterContinuityVerified:false,requiresHumanReview:true,referenceKeys,audioKey,voiceSegments:segments.map(s=>({turn:s.dialogue_input_index,speaker:spec.dialogue[s.dialogue_input_index].speaker,start:s.start_time_seconds,end:s.end_time_seconds}))};
  const hash=createHash("sha256").update(await readFile(video)).digest("hex");
  return {video,bytes:size,duration:actual,sha256:hash,review};
 }
