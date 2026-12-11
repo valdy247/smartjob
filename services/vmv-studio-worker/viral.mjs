@@ -2,6 +2,7 @@ import {handleFacebookStudio} from "./facebook-studio.mjs";
 import {createMcpBridge} from "./chatgpt-mcp.mjs";
 import {validateDirected,fingerprintDirected,renderDirectedMedia,directedId} from "./directed-render.mjs";
 import {createGPTPlanHandler} from "./gpt-plan.mjs";
+import {createDraftQueue} from "./gpt-plan-draft.mjs";
 import sharp from "sharp";
 import {createServer as unused} from "node:http";
 import {mkdtemp, writeFile, readFile, rm, stat} from "node:fs/promises";
@@ -278,7 +279,7 @@ async function approveDirected(id,confirmed){
  if(!changed?.length)throw Error("No se pudo confirmar la aprobación.");
  return {id,approved:true,published:false,scheduled:false,message:"Video disponible para GPT Plan; no se ha programado."};
 }
-const handleChatGPTBridge=createMcpBridge({db,dbHeaders,storeVideo,enqueueDirected,getDirectedVideo,approveDirected});
+const handleChatGPTBridge=createMcpBridge({db,dbHeaders,storeVideo,enqueueDirected,getDirectedVideo,approveDirected,manageDraft:createDraftQueue({db})});
 const handleGPTPlan=createGPTPlanHandler({db,dbHeaders});
 export async function handleViralRequest(req,res){if(await handleChatGPTBridge(req,res))return true;const url=new URL(req.url,"http://localhost");if(!url.pathname.startsWith("/viral/"))return false;
 if(url.pathname==="/viral/health"){let database=false;try{await db("settings?select=id&limit=1");database=true;}catch{}json(res,200,{service:"vmv-viral",database,ready:Boolean(database&&process.env.VMV_VIRAL_SECRET&&process.env.ELEVENLABS_API_KEY&&process.env.OPENAI_API_KEY)});return true;}
