@@ -7,6 +7,7 @@ import path from "node:path";
 import {Readable,Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import {facebookConfig,facebookGraph,facebookScheduled,sendFacebookReel} from "./facebook-studio.mjs";
+import {draft,sortDrafts,draftTime} from "./gpt-plan-draft.mjs";
 const ROUTE="/viral/gpt-plan",TZ="America/New_York",HOURS=["09:00","12:00","20:00"],MAX=30,MAX_BYTES=50*1024*1024;
 const uuid=s=>typeof s==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(s);
 const formatter=new Intl.DateTimeFormat("en-GB",{timeZone:TZ,hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
@@ -29,7 +30,7 @@ export function choosePlanSlots(count,occupied,now=Date.now(),minMinutes=45){
  }
  return result;
 }
-function fingerprint(v){return sha(JSON.stringify([v.id,v.topic,v.script?.socialCaption||"",v.metadata?.sha256||"",v.media_path]));}
+function fingerprint(v){return sha(JSON.stringify([v.id,v.topic,v.script?.socialCaption||"",v.metadata?.sha256||"",v.media_path,draft(v)]));}
 function publicHistory(rows){return rows.map(p=>({id:p.id,planId:p.gpt_plan_id,videoId:p.video_id,title:p.videos?.topic||"Video de ChatGPT",scheduledAt:Math.floor(Date.parse(p.scheduled_at)/1000),state:p.state,facebookId:p.facebook_id,postId:p.gpt_post_id,error:p.gpt_error,updatedAt:p.gpt_updated_at}));}
 const states="id,video_id,page_id,gpt_plan_id,state,scheduled_at,gpt_error,gpt_updated_at,facebook_id,gpt_post_id,videos(topic)";
 let running=null;
@@ -38,19 +39,24 @@ export function createGPTPlanHandler(ctx){
  async function history(c){return ctx.db("publications?page_id=eq."+c.page+"&gpt_plan_id=not.is.null&select="+states+"&order=scheduled_at.asc&limit=200");}
  async function liveCalendar(c){const [schedule,recent]=await Promise.all([facebookScheduled(c),facebookGraph(c,c.page+"/video_reels",{fields:"id,description,created_time",limit:100})]);if(!Array.isArray(schedule.items)||schedule.hasMore||!Array.isArray(recent.data))throw Error("No se pudo verificar el calendario completo de Facebook. Revisa Business Suite.");return {occupied:schedule.items.map(x=>Number(x.scheduledAt)),captions:[...schedule.items.map(x=>x.message),...recent.data.map(x=>x.description)].map(normalized).filter(Boolean)};}
  async function snapshot(c){
-  const [profile,calendar,rows,existing,settings]=await Promise.all([facebookGraph(c,c.page,{fields:"id,name"}),liveCalendar(c),ctx.db("videos?status=eq.ready&metadata->>source=eq.chatgpt&select=id,topic,created_at,script,metadata,media_path&order=created_at.asc&limit=100"),ctx.db("publications?page_id=eq."+c.page+"&select=video_id,scheduled_at,state&limit=1000"),ctx.db("settings?select=emergency_stop&limit=1")]);
+  const [profile,calendar,rows,existing,settings]=await Promise.all([facebookGraph(c,c.page,{fields:"id,name"}),liveCalendar(c),ctx.db("videos?status=eq.ready&metadata->>source=eq.chatgpt&select=id,topic,created_at,script,metadata,media_path&order=created_at.asc&limit=1000"),ctx.db("publications?page_id=eq."+c.page+"&select=video_id,scheduled_at,state&limit=1000"),ctx.db("settings?select=emergency_stop&limit=1")]);
   if(String(profile.id)!==c.page)throw Error("No se pudo verificar la página de destino.");
+  if(rows.length>=1000||existing.length>=1000)throw Error("No se pudo verificar la cola completa.");
   const occupied=[...calendar.occupied,...existing.filter(x=>x.scheduled_at).map(x=>Date.parse(x.scheduled_at)/1000)];
   const already=new Set(existing.map(x=>x.video_id));
   const excluded=[],eligible=[];
   for(const v of rows){if(!uuid(v.id)||v.media_path!==v.id+".mp4"||v.metadata?.source!=="chatgpt")continue;if(already.has(v.id))continue;
+   if(draft(v).excluded){excluded.push({videoId:v.id,title:safeTitle(v.topic),reason:"Retirado de la cola de preparación."});continue;}
    const caption=normalized(v.script?.socialCaption);
    if(caption&&calendar.captions.includes(caption)){excluded.push({videoId:v.id,title:safeTitle(v.topic),reason:"Descripción idéntica a una publicación encontrada en Facebook."});continue;}
    eligible.push(v);
   }
-  const selected=eligible.slice(0,MAX),slots=choosePlanSlots(selected.length,occupied);
-  if(slots.length!==selected.length)throw Error("No hay horarios libres suficientes.");
-  const items=selected.map((v,i)=>({videoId:v.id,title:safeTitle(v.topic),category:v.metadata?.category||"",duration:v.metadata?.duration||null,scheduledAt:slots[i],fingerprint:fingerprint(v)}));
+  const ordered=sortDrafts(eligible),selected=ordered.slice(0,MAX),draftReserved=[],proposed=new Map();
+  for(const v of selected){const wanted=draft(v).requestedAt;if(!wanted)continue;try{const t=Date.parse(draftTime(wanted))/1000;if([...occupied,...draftReserved].some(x=>Math.abs(x-t)<1800))throw Error("occupied");draftReserved.push(t);proposed.set(v.id,t);}catch{excluded.push({videoId:v.id,title:safeTitle(v.topic),reason:"Horario propuesto no disponible o vencido; actualiza el borrador."});}}
+  const auto=selected.filter(v=>!draft(v).requestedAt),slots=choosePlanSlots(auto.length,[...occupied,...draftReserved]);
+  if(slots.length!==auto.length)throw Error("No hay horarios libres suficientes.");
+  auto.forEach((v,i)=>proposed.set(v.id,slots[i]));
+  const items=selected.filter(v=>proposed.has(v.id)).map(v=>({videoId:v.id,title:safeTitle(v.topic),category:v.metadata?.category||"",duration:v.metadata?.duration||null,scheduledAt:proposed.get(v.id),fingerprint:fingerprint(v)})).sort((a,b)=>a.scheduledAt-b.scheduledAt);
   return {profile,items,excluded,more:eligible.length>MAX,occupied,stop:settings.length!==1||settings[0].emergency_stop!==false};
  }
  async function set(row,data){const result=await ctx.db("publications?id=eq."+row.id,"PATCH",{...data,gpt_updated_at:new Date().toISOString()});if(!Array.isArray(result)||result.length!==1)throw Error("No se pudo guardar el estado.");}
