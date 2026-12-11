@@ -1,5 +1,6 @@
 // Original vector acting library. Pure SVG, no paid providers, no generated assets.
 import {renderSVGClip,FPS} from "./stickman-vector.mjs";
+import {solveLimb,gaitFoot,gazeVector} from "./stickman-kinematics.mjs";
 import {writeFile,stat} from "node:fs/promises";
 import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
@@ -7,7 +8,7 @@ import path from "node:path";
 export const STORY_MARKER="VMV-SILENT-STORY-V1:";
 const BG=["bedroom","table","shop","path","cemetery","sunset"];
 const POSE=["stand","sit","walk","kneel","offer","lean","count"];
-const MOOD=["sad","neutral","kind","tender"];
+const MOOD=["sad","neutral","kind","tender","grief","hope"];
 const ROLE=["elder","seller","adult"];
 const PROPS=["photo","flower","jar","coin","grave","bouquet"];
 const clamp=(n,a=0,b=1)=>Math.max(a,Math.min(b,n));
@@ -28,14 +29,16 @@ export function validateStoryScene(o){
  const seconds=num(o.seconds,2,10,5);if(Math.abs(seconds*FPS-Math.round(seconds*FPS))>1e-6)throw Error("Duración muda debe coincidir con fotogramas.");
  if(!BG.includes(o.bg)||!Array.isArray(o.actors)||o.actors.length<1||o.actors.length>4||!Array.isArray(o.props||[])||(o.props||[]).length>14)throw Error("Escena muda inválida.");
  const cam=c=>{if(!Array.isArray(c)||c.length!==3)throw Error("Cámara inválida.");return [num(c[0],0,720,360),num(c[1],0,1280,640),num(c[2],1,3,1)]};
- const actors=o.actors.map(a=>{exact(a,["role","x","y","s","toX","toY","pose","next","at","mood","hand","after","face","tear","tilt"]);
+ const actors=o.actors.map(a=>{exact(a,["role","x","y","s","toX","toY","pose","next","at","mood","hand","after","face","tear","tilt","look","reach","seat","contact","moodTo","moodAt","tearAt"]);
   const x=num(a.x,-180,900,360),y=num(a.y,250,1450,950);
-  return {role:en(a.role,ROLE,"elder"),x,y,s:num(a.s,.25,2.2,1),toX:num(a.toX,-180,900,x),toY:num(a.toY,250,1450,y),pose:en(a.pose,POSE,"stand"),next:en(a.next,POSE,a.pose||"stand"),at:num(a.at,.1,.95,.5),mood:en(a.mood,MOOD,"sad"),hand:en(a.hand,[...PROPS,"none"],"none"),after:en(a.after,[...PROPS,"none"],a.hand||"none"),face:en(a.face,[-1,1],1),tear:a.tear===true,tilt:num(a.tilt,-25,25,0)};
+  const point=v=>{if(v===undefined)return null;if(!Array.isArray(v)||v.length!==2)throw Error("Objetivo de actuación inválido.");return [num(v[0],-180,900,360),num(v[1],0,1450,950)]};
+  return {role:en(a.role,ROLE,"elder"),x,y,s:num(a.s,.25,2.2,1),toX:num(a.toX,-180,900,x),toY:num(a.toY,250,1450,y),pose:en(a.pose,POSE,"stand"),next:en(a.next,POSE,a.pose||"stand"),at:num(a.at,.1,.95,.5),mood:en(a.mood,MOOD,"sad"),hand:en(a.hand,[...PROPS,"none"],"none"),after:en(a.after,[...PROPS,"none"],a.hand||"none"),face:en(a.face,[-1,1],1),tear:a.tear===true,tilt:num(a.tilt,-35,35,0),look:point(a.look),reach:point(a.reach),seat:point(a.seat),contact:point(a.contact),moodTo:en(a.moodTo,MOOD,a.mood||"sad"),moodAt:num(a.moodAt,0,1,.6),tearAt:num(a.tearAt,0,1,0)};
  });
- const props=(o.props||[]).map(a=>{exact(a,["kind","x","y","s","toX","toY","from","until","turn","rot"]);
+ const props=(o.props||[]).map(a=>{exact(a,["kind","x","y","s","toX","toY","from","until","turn","rot","fromActor","toActor"]);
   const x=num(a.x,-200,920,360),y=num(a.y,0,1420,800),from=num(a.from,0,1,0),until=num(a.until,0,1,1);if(!PROPS.includes(a.kind)||until<=from)throw Error("Objeto de escena inválido.");
-  return {kind:a.kind,x,y,s:num(a.s,.15,4,1),toX:num(a.toX,-200,920,x),toY:num(a.toY,0,1420,y),from,until,turn:num(a.turn,.05,1,1),rot:num(a.rot,-180,180,0)};
+  return {kind:a.kind,x,y,s:num(a.s,.15,4,1),toX:num(a.toX,-200,920,x),toY:num(a.toY,0,1420,y),from,until,turn:num(a.turn,.05,1,1),rot:num(a.rot,-180,180,0),fromActor:a.fromActor===undefined?null:num(a.fromActor,0,actors.length-1,0),toActor:a.toActor===undefined?null:num(a.toActor,0,actors.length-1,0)};
  });
+ if(props.some(p=>[p.fromActor,p.toActor].some(i=>i!==null&&!Number.isInteger(i))))throw Error("Índice de actor inválido.");
  return {bg:o.bg,seconds,actors,props,rain:o.rain===true,camera:cam(o.camera||[360,640,1]),cameraTo:cam(o.cameraTo||o.camera||[360,640,1]),light:en(o.light,["warm","cool","dusk"],"cool")};
 }
 function flower(t){return line([[0,30],[-2,7],[0,-25]],"#627f65",4)+P("M0 12 Q-28 -7 -24 13 Q-12 24 0 12","#6d956f")+P("M-1 2 Q22 -18 22 0 Q10 10 -1 2","#769e74")+[0,1,2,3,4].map(i=>ellipse(Math.cos(i*Math.PI*2/5)*9,-29+Math.sin(i*Math.PI*2/5)*9,10,9,"#d96f80",ink,1)).join("")+ellipse(0,-29,5,5,"#f4ce78")}
@@ -60,30 +63,60 @@ const poses={
 };
 function rig(p,t){if(p!=="walk")return poses[p];const z=Math.sin(t*6),l=Math.max(0,Math.cos(t*6))*15,r=Math.max(0,-Math.cos(t*6))*15;return {...poses.stand,hip:[0,-105-Math.abs(z)*3],chest:[5,-174-Math.abs(z)*3],head:[8,-237-Math.abs(z)*3],knees:[[z*19-12,-54-l],[-z*19+12,-54-r]],feet:[[z*37-10,-l],[-z*37+10,-r]],elbows:[[-32-z*13,-138],[32+z*13,-138]],hands:[[-42-z*22,-102],[42+z*22,-102]]};}
 function blend(a,b,q){const out={};for(const k of Object.keys(a))out[k]=typeof a[k][0]==="number"?a[k].map((n,i)=>mix(n,b[k][i],q)):a[k].map((p,i)=>p.map((n,j)=>mix(n,b[k][i][j],q)));return out;}
-function character(a,t,p){
- const u=ease(p),x=mix(a.x,a.toX,u),y=mix(a.y,a.toY,u),q=ease((p-a.at+.06)/.12),r=blend(rig(a.pose,t),rig(a.next,t),q);
+// Root motion, pose constraints and grip targets are shared by renderer and props.
+export function actorRig(a,t,p,scene){
+ const walk=a.pose==="walk"||a.next==="walk",moving=a.x!==a.toX||a.y!==a.toY;
+ const u=walk&&moving?clamp(p/(a.next==="walk"?1:a.at)):ease(p),q=ease((p-a.at+.06)/.12);
+ let x=mix(a.x,a.toX,u),y=mix(a.y,a.toY,u);
+ const r=blend(rig(a.pose,t),rig(a.next,t),q);
  const hand=p>=a.at?a.after:a.hand;
- if(hand==="photo"||hand==="flower"){r.hands[1]=[r.chest[0]+36,r.chest[1]+37];r.elbows[1]=[r.chest[0]+56,r.chest[1]+49];r.hands[0]=[r.chest[0]+4,r.chest[1]+51]}
- if(a.pose==="count"&&q<.9){r.hands[0][0]+=Math.sin(t*3.4)*10;r.hands[0][1]-=Math.max(0,Math.sin(t*3.4))*10}
+ const seated=a.pose==="sit"||a.pose==="count",sitWeight=seated?(a.next==="sit"||a.next==="count"?1:1-q):a.next==="sit"||a.next==="count"?q:0;
+ const seat=a.seat||(scene?.bg==="bedroom"&&seated?[a.x,848]:scene?.bg==="table"&&seated?[a.x,858]:null);
+ if(seat&&sitWeight>0){const sx=seat[0]-a.face*r.hip[0]*a.s,sy=seat[1]-r.hip[1]*a.s-9*a.s;x=mix(x,sx,sitWeight);y=mix(y,sy,sitWeight);}
+ if(walk&&moving){
+  const w=a.pose==="walk"?(a.next==="walk"?1:1-q):q;
+  const travel=Math.abs(x-a.x)/a.s,dir=Math.sign(a.toX-a.x)||a.face;
+  for(let i=0;i<2;i++){const foot=gaitFoot(travel,84,i*.5);r.feet[i]=[mix(r.feet[i][0],a.face*dir*foot.x,w),mix(r.feet[i][1],foot.y,w)];}
+  const edge=smoothstep(Math.min(travel,Math.max(0,Math.abs(a.toX-a.x)/a.s-travel))/25);
+  r.hip[1]-=2.5*Math.sin(travel/84*Math.PI*2)**2*edge*w;
+ }
+ if(a.contact){const contactWeight=a.pose==="lean"?1:a.next==="lean"?q:0;if(contactWeight){const hx=a.contact[0]-a.face*(r.head[0]+47)*a.s,hy=a.contact[1]-r.head[1]*a.s;x=mix(x,hx,contactWeight);y=mix(y,hy,contactWeight);}}
+ if(hand==="photo"||hand==="flower"){
+  const photo=hand==="photo",holding=photo?[r.chest[0]+27,r.chest[1]+48]:[r.chest[0]+27,r.chest[1]+40];
+  if(a.pose!=="offer"&&a.next!=="offer"){r.hands[1]=holding;r.hands[0]=[holding[0]-38,holding[1]+8];}
+ }
+ if(a.pose==="count"&&q<.9){r.hands[0][0]+=Math.sin(t*3.4)*10;r.hands[0][1]-=Math.max(0,Math.sin(t*3.4))*10;}
+ if(a.reach){const reach=[(a.reach[0]-x)/(a.s*a.face),(a.reach[1]-y)/a.s],w=a.pose==="offer"?1-q*.5:a.next==="offer"?q:1;r.hands[1]=r.hands[1].map((n,i)=>mix(n,reach[i],w));}
+ for(let i=0;i<2;i++){
+  const hip=[r.hip[0]+(i?6:-6),r.hip[1]],shoulder=[r.chest[0]+(i?15:-15),r.chest[1]+3];
+  const leg=solveLimb(hip,r.feet[i],60,57,i?1:-1),arm=solveLimb(shoulder,r.hands[i],51,50,i?-1:1);
+  r.knees[i]=leg.joint;r.feet[i]=leg.end;r.elbows[i]=arm.joint;r.hands[i]=arm.end;
+ }
+ const world=v=>[x+v[0]*a.s*a.face,y+v[1]*a.s];
+ return {x,y,r,hand,grip:world([r.hands[1][0]+5,r.hands[1][1]-5]),head:world(r.head)};
+}
+const smoothstep=x=>ease(x);
+function character(a,t,p,scene,index){
+ const {x,y,r,hand,head}=actorRig(a,t,p,scene);
  const old=a.role==="elder",shirt=old?"#7c8d9c":a.role==="seller"?"#b88674":"#839783";
  let b=ellipse(0,4,58,11,"#26313b30");
  let limbs="";
- for(let i=0;i<2;i++){limbs+=line([r.hip,r.knees[i],r.feet[i]],ink,10)+line([r.hip,r.knees[i],r.feet[i]],"#596775",6)+ellipse(r.feet[i][0]+6,r.feet[i][1],17,7,"#4e4950",ink,2)}
- for(let i=0;i<2;i++){limbs+=line([r.chest,r.elbows[i],r.hands[i]],ink,9)+line([r.chest,r.elbows[i],r.hands[i]],shirt,6)+ellipse(...r.hands[i],7,7,paper,ink,2)}
+ for(let i=0;i<2;i++){limbs+=line([[r.hip[0]+(i?6:-6),r.hip[1]],r.knees[i],r.feet[i]],ink,10)+line([[r.hip[0]+(i?6:-6),r.hip[1]],r.knees[i],r.feet[i]],"#596775",6)+ellipse(r.feet[i][0]+6,r.feet[i][1],17,7,"#4e4950",ink,2)}
+ for(let i=0;i<2;i++){limbs+=line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],ink,9)+line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],shirt,6)+ellipse(...r.hands[i],7,7,paper,ink,2)}
  const [hx,hy]=r.hip,[cx,cy]=r.chest,[ex,ey]=r.head;
  limbs+=P("M"+f(cx-24)+" "+f(cy-7)+" Q"+f(cx)+" "+f(cy-18)+" "+f(cx+25)+" "+f(cy-7)+" L"+f(hx+23)+" "+f(hy+5)+" Q"+f(hx)+" "+f(hy+14)+" "+f(hx-23)+" "+f(hy+5)+"Z",shirt,ink,3);
  if(old)limbs+=line([[cx-25,cy+1],[cx+26,cy+9]],"#c29879",11)+P("M"+f(cx+14)+" "+f(cy+7)+" l12 45 l-13 8 l-12 -48Z","#b77e69",ink,1);
  let face=ellipse(0,0,47,47,paper,ink,4);
  if(old){face+=P("M-43 -10 Q-50 -42 -24 -44 Q-17 -54 -8 -44 Q4 -51 11 -43 Q29 -48 41 -21 Q27 -30 16 -31 Q-3 -39 -22 -30Z","#c5c0b8",ink,2)+line([[-35,18],[-31,25]],"#aaa6a3",2)+line([[30,18],[33,25]],"#aaa6a3",2)}
  else face+=P("M-44 -6 Q-51 -47 -13 -46 Q38 -57 46 -12 Q17 -32 -2 -22 Q-25 -15 -44 -6Z","#67535a",ink,2);
- const blink=(t%3.7)>3.57, sad=a.mood==="sad"||a.mood==="tender";
- face+=ellipse(-16,-2,4,blink?1:6,ink)+ellipse(16,-2,4,blink?1:6,ink);
+ const blink=(t%3.7)>3.57,mood=p>=a.moodAt?a.moodTo:a.mood,sad=["sad","tender","grief"].includes(mood),g=a.look?gazeVector(head,a.look):hand==="photo"||hand==="flower"?[2,4]:[2,0];
+ face+=ellipse(-16+g[0]*a.face,-2+g[1],4,blink?1:mood==="grief"?3:6,ink)+ellipse(16+g[0]*a.face,-2+g[1],4,blink?1:mood==="grief"?3:6,ink);
  face+=sad?line([[-24,-15],[-9,-20]],ink,3)+line([[9,-20],[24,-15]],ink,3):line([[-24,-17],[-9,-17]],ink,2.5)+line([[9,-17],[24,-17]],ink,2.5);
  if(old){face+=ellipse(-16,-1,12,10,"none","#807a76",2)+ellipse(16,-1,12,10,"none","#807a76",2)+line([[-4,-1],[4,-1]],"#807a76",2)}
  face+=sad?P("M-12 22 Q0 11 12 22","none",ink,3):P("M-12 17 Q0 27 12 17","none",ink,3);
- if(a.tear){const d=(t*.55)%1;face+=ellipse(24,9+d*23,3,5,"#92bdd3")}
+ if(a.tear&&p>=a.tearAt){const d=((p-a.tearAt)*scene.seconds*.55)%1;face+=ellipse(24,9+d*23,3,5,"#92bdd3")}
  limbs+=group(ex,ey,1,face,a.tilt+Math.sin(t*1.4)*1.5);
- if(hand!=="none")limbs+=group(r.hands[1][0]+5,r.hands[1][1]-5,hand==="photo"?.95:hand==="flower"?1.1:.65,prop(hand,t),hand==="photo"?-8:0);
+ if(hand!=="none"&&!scene.props.some(o=>o.kind===hand&&(o.fromActor===index||o.toActor===index)&&p>=o.from&&p<=o.until))limbs+=group(r.hands[1][0]+5,r.hands[1][1]-5,hand==="photo"?.95:hand==="flower"?1.1:.65,prop(hand,t),hand==="photo"?-8:0);
  return group(x,y,a.s,b+'<g transform="scale('+a.face+' 1)">'+limbs+'</g>');
 }
 function windowShape(x,y,w,h){return rect(x,y,w,h,"#b9c5c7",5,"#6f777b",5)+rect(x+8,y+8,w-16,h-16,"#9dabb9",3)+P("M"+(x+10)+" "+(y+h*.75)+" Q"+(x+w*.35)+" "+(y+h*.45)+" "+(x+w-10)+" "+(y+h*.68)+" L"+(x+w-10)+" "+(y+h-10)+" L"+(x+10)+" "+(y+h-10)+"Z","#778995")+line([[x+w/2,y+3],[x+w/2,y+h-3]],"#e2d8c8",7)+line([[x+3,y+h*.5],[x+w-3,y+h*.5]],"#e2d8c8",7)}
@@ -98,6 +131,7 @@ function background(s,t,p){
   if(s.bg==="bedroom"){b+=rect(35,585,320,286,"#827770",12,ink,3)+rect(48,649,366,207,"#9a9fa4",16,ink,3)+rect(60,652,158,62,"#ece3d1",15)+P("M204 715 L408 714 L408 849 L204 849Z","#7f8b97")+rect(62,850,330,25,"#6a6264",5)+rect(434,795,185,34,"#897263",3)+rect(444,825,18,135,"#74635c")+rect(590,825,18,135,"#74635c")+P("M500 795 L515 683 L565 683 L577 795Z","#a18e79")+P("M481 691 L495 635 L583 635 L599 691Z","#e2c7a1",ink,2)}
   else {b+=rect(112,767,510,33,"#947a65",4,ink,3)+rect(136,800,20,197,"#71615b")+rect(578,800,20,197,"#71615b")+rect(30,780,125,103,"#87796f",5)+rect(40,873,16,90,"#756860")+rect(133,873,16,90,"#756860")}
   b+=ellipse(360,1150,310,64,"#796c69");
+  if(s.bg==="table"){for(const a of s.actors.filter(a=>a.pose==="sit"||a.pose==="count")){const [x,y]=a.seat||[a.x,858];b+=rect(x-40*a.s,y-58*a.s,16*a.s,58*a.s,"#71615b",4)+rect(x-43*a.s,y,86*a.s,10*a.s,"#8b7463",3)+rect(x-35*a.s,y+10*a.s,9*a.s,68*a.s,"#71615b",2)+rect(x+28*a.s,y+10*a.s,9*a.s,68*a.s,"#71615b",2);}}
  }else if(s.bg==="shop"){
   b=rect(0,0,720,1280,"#bdc5cb")+rect(0,760,720,520,"#8f9ca5")+rect(0,838,720,16,"#dae0dc");
   b+=rect(38,196,650,604,"#c3ae9b",4,ink,4)+rect(60,250,606,125,"#a07879",5);
@@ -122,7 +156,8 @@ export function storyFrame(s,t){
  const view=[clamp(cx-w/2,0,720-w),clamp(cy-h/2,0,1280-h),w,h].map(f).join(" ");
  let out='<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280" viewBox="'+view+'"><defs><linearGradient id="room" x2="0" y2="1"><stop stop-color="#d9d4c9"/><stop offset="1" stop-color="#b6aa9f"/></linearGradient><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#8196a9"/><stop offset=".8" stop-color="#d2d4c9"/></linearGradient><linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#7b8da4"/><stop offset=".48" stop-color="#e3bd9a"/><stop offset="1" stop-color="#c2a99c"/></linearGradient><radialGradient id="v"><stop offset=".6" stop-color="#26313b" stop-opacity="0"/><stop offset="1" stop-color="#26313b" stop-opacity=".25"/></radialGradient></defs>';
  out+=background(s,t,p);
- const items=[...s.actors.map(a=>({y:mix(a.y,a.toY,q),body:character(a,t,p)})),...s.props.filter(a=>p>=a.from&&p<=a.until).map(a=>{const m=ease((p-a.from)/((a.until-a.from)*a.turn));return {y:mix(a.y,a.toY,m),body:group(mix(a.x,a.toX,m),mix(a.y,a.toY,m),a.s,prop(a.kind,t),a.rot)}})];
+ const rigs=s.actors.map(a=>actorRig(a,t,p,s));
+ const items=[...s.actors.map((a,i)=>({y:rigs[i].y,body:character(a,t,p,s,i)})),...s.props.filter(a=>p>=a.from&&p<=a.until).map(a=>{const m=ease((p-a.from)/((a.until-a.from)*a.turn)),start=a.fromActor===null?[a.x,a.y]:rigs[a.fromActor].grip,end=a.toActor===null?[a.toX,a.toY]:rigs[a.toActor].grip;return {y:Math.max(a.fromActor===null?0:rigs[a.fromActor].y,a.toActor===null?0:rigs[a.toActor].y,mix(start[1],end[1],m))+1,body:group(mix(start[0],end[0],m),mix(start[1],end[1],m),a.s,prop(a.kind,t),a.rot)}})];
  for(const a of items.sort((a,b)=>a.y-b.y))out+=a.body;
  if(s.rain){for(let i=0;i<65;i++){const x=(i*103.7+t*54)%760-20,y=(i*211.3+t*390)%1320-40;out+=line([[x,y],[x-11,y+35]],"#e0ebf4a0",1.8)}}
  out+=rect(0,0,720,1280,"url(#v)");
