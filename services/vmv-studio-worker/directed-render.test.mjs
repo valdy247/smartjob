@@ -66,3 +66,28 @@ test("real FFmpeg mount with synthetic offline inputs",async()=>{
   assert.ok(probe.streams.some(s=>s.codec_name==="aac"&&s.channels===2&&s.sample_rate==="48000"));
  }finally{await rm(dir,{recursive:true,force:true});}
 });
+
+test("complete Stickman video with timed narration, no still-image provider, 30 FPS",async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),"vmv-stickman-full-test-"));
+ try{
+  const spec=validateDirected({...input,visualMode:"stickman",scenes:input.scenes.map((s,i)=>({narration:s.narration,vector:{background:i===0?"soil":i===1?"city":"forest",actors:[{kind:"human",x:250,y:780,toX:450,scale:.9,action:"walk"},{kind:"ant",x:90,y:850,toX:610,scale:.8,action:"carry"}]}}))});
+  const sound=path.join(dir,"fixture.mp3");
+  await exec("ffmpeg",["-v","error","-y","-f","lavfi","-i","sine=frequency=440:duration=6:sample_rate=44100","-c:a","libmp3lame",sound]);
+  const audio=await readFile(sound);
+  const duration=async file=>Number((await exec("ffprobe",["-v","error","-show_entries","format=duration","-of","default=nw=1:nk=1",file])).stdout);
+  let calls=0;
+  const out=await renderDirectedMedia(spec,dir,{duration,paidFetch:async(url,opts)=>{
+   calls++;assert.match(url,/with-timestamps/);assert.equal(JSON.parse(opts.body).text,spec.narration);
+   return {ok:true,json:async()=>({audio_base64:audio.toString("base64"),alignment:alignment(spec.narration,6)})};
+  },fluxImage:async()=>{assert.fail("Stickman must not call image generation");},progress:()=>{},command:async(exe,args)=>{
+   const limited=["-filter_threads","1","-filter_complex_threads","1"];
+   for(const arg of args){if(arg==="-i")limited.push("-threads","1");limited.push(arg);}
+   limited.splice(limited.length-1,0,"-threads","1");
+   await exec(exe,limited,{timeout:120000,maxBuffer:1024*1024});
+  }});
+  assert.equal(calls,1);assert.ok(out.bytes>25000);assert.ok(Math.abs(out.duration-6)<.2);
+  const streams=JSON.parse((await exec("ffprobe",["-v","error","-show_streams","-of","json",out.video])).stdout).streams;
+  assert.ok(streams.some(s=>s.codec_name==="h264"&&s.width===720&&s.height===1280&&s.r_frame_rate==="30/1"));
+  assert.ok(streams.some(s=>s.codec_name==="aac"&&s.channels===2));
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

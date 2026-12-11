@@ -241,7 +241,7 @@ async function runDirected(job,spec){
   job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
   job.step="Almacenando MP4 para revisión";
   await storeVideo(job,media.video);
-  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:"Producción dirigida",duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false}});
+  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:spec.visualMode==="stickman"?"Stickman":"Producción dirigida",visualMode:spec.visualMode||"illustration",duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false}});
   job.step="Video listo para revisión";await persist(job,"ready");job.state="ready";job.finished=Date.now();
  }catch(e){
   job.state="failed";job.step=safeErr(e);job.finished=Date.now();
@@ -255,7 +255,7 @@ async function enqueueDirected(args){
  const old=await db("jobs?idempotency_key=eq."+encodeURIComponent(spec.requestId)+"&select=id,state,data&limit=1");
  if(old.length){if(!old[0].data?.directed||old[0].data.inputHash!==inputHash)throw Error("El identificador ya se utilizó con otra solicitud.");return getDirectedVideo(old[0].id);}
  if(rendering)throw Error("Ya hay un video procesándose. Consulta su estado antes de iniciar otro.");
- if(!process.env.ELEVENLABS_API_KEY||!process.env.AI_GATEWAY_API_KEY)throw Error("Proveedor de voz o imágenes no configurado.");
+ if(!process.env.ELEVENLABS_API_KEY||(spec.visualMode!=="stickman"&&!process.env.AI_GATEWAY_API_KEY))throw Error("Proveedor de voz o imágenes no configurado.");
  prune();
  const id=randomUUID(),item={id,topic:spec.title,title:spec.title,voiceId:spec.voiceId,audience:"adults",format:"directed",state:"queued",step:"En cola",created:Date.now(),downloadKey:randomUUID()+randomUUID(),directed:true,inputHash};
  rendering=true;

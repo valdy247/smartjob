@@ -3,6 +3,7 @@ import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
 import {speechTimeline} from "./speech-timeline.mjs";
+import {validateVectorScene,renderVectorClip,FPS} from "./stickman-vector.mjs";
 
 export const BRIAN_C="Czw3Dn181ypdrCOnPfif";
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -11,17 +12,19 @@ const moves=["push","pull","pan-left","pan-right","still"];
 function field(v,min,max){return typeof v==="string"&&v.trim().length>=min&&v.trim().length<=max&&!/[\u0000-\u001f\u007f{}\\]/u.test(v);}
 export function validateDirected(a){
  if(!a||!directedId(a.requestId)||!field(a.title,3,160)||!Array.isArray(a.scenes)||a.scenes.length<3||a.scenes.length>15)throw Error("Solicitud dirigida inválida: título, UUID y 3–15 escenas.");
+ const visualMode=a.visualMode??"illustration";
+ if(!["illustration","stickman"].includes(visualMode))throw Error("Modo visual inválido.");
  const scenes=a.scenes.map(s=>{
-  if(!s||!field(s.narration,8,360)||!field(s.imagePrompt,12,650)||!moves.includes(s.motion||"push"))throw Error("Escena inválida: narración, descripción visual y movimiento.");
+  if(!s||!field(s.narration,8,360)||(visualMode==="illustration"&&(!field(s.imagePrompt,12,650)||!moves.includes(s.motion||"push"))))throw Error("Escena inválida: narración, descripción visual y movimiento.");
   const speech=s.narration.trim().replace(/\s+/gu," ");
   if(speech.split(" ").length>45)throw Error("Cada escena admite hasta 45 palabras.");
-  return {speech,imagePrompt:s.imagePrompt.trim(),motion:s.motion||"push"};
+  return visualMode==="stickman"?{speech,vector:validateVectorScene(s.vector)}:{speech,imagePrompt:s.imagePrompt.trim(),motion:s.motion||"push"};
  });
  const narration=scenes.map(s=>s.speech).join(" ");
  if(narration.length>1800||narration.split(" ").length>250)throw Error("La narración supera el límite de 1800 caracteres o 250 palabras.");
  const caption=a.caption??"";
  if(typeof caption!=="string"||caption.length>2500||/[\u0000-\u0008\u000b-\u001f\u007f]/.test(caption))throw Error("Descripción social inválida.");
- return {requestId:a.requestId.toLowerCase(),title:a.title.trim(),scenes,narration,caption,voiceId:BRIAN_C};
+ return {requestId:a.requestId.toLowerCase(),title:a.title.trim(),scenes,narration,caption,voiceId:BRIAN_C,...(visualMode==="stickman"?{visualMode}: {})};
 }
 export function fingerprintDirected(spec){return createHash("sha256").update(JSON.stringify(spec)).digest("hex");}
 function time(t){const n=Math.max(0,Math.round(t*100)),h=Math.floor(n/360000),m=Math.floor(n/6000)%60,s=Math.floor(n/100)%60;return h+":"+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")+"."+String(n%100).padStart(2,"0");}
@@ -74,13 +77,14 @@ export async function renderDirectedMedia(spec,dir,deps){
  const total=await duration(audio);if(!Number.isFinite(total)||total<5||total>150)throw Error("Duración de narración fuera del límite.");
  const words=wordsFromAlignment(d.alignment,spec.narration,total);
  const timeline=speechTimeline(spec.scenes,total,d.alignment);
- const fps=24,clips=[];
+ const vector=spec.visualMode==="stickman",fps=vector?FPS:24,clips=[];
  for(let i=0;i<spec.scenes.length;i++){
   const scene=spec.scenes[i],seg=timeline.segments[i];
-  progress("Escena "+(i+1)+"/"+spec.scenes.length+": ilustración y movimiento");
+  progress("Escena "+(i+1)+"/"+spec.scenes.length+(vector?": animación vectorial":": ilustración y movimiento"));
   const image=path.join(dir,"scene-"+i+".jpg"),clip=path.join(dir,"clip-"+i+".mp4");
-  await writeFile(image,await fluxImage("Vertical 9:16 cinematic editorial illustration, coherent with the storyboard, no words, captions, logos or watermark. Keep lower fifth uncluttered for captions. "+scene.imagePrompt,720,1280));
   const start=Math.round(seg.start*fps),end=Math.round(seg.end*fps),frames=Math.max(2,end-start);
+  if(vector){await renderVectorClip(scene.vector,frames/fps,clip);clips.push(clip);continue;}
+  await writeFile(image,await fluxImage("Vertical 9:16 cinematic editorial illustration, coherent with the storyboard, no words, captions, logos or watermark. Keep lower fifth uncluttered for captions. "+scene.imagePrompt,720,1280));
   const filter=motionFilter(scene.motion,frames/fps,fps);
   await command("ffmpeg",["-y","-i",image,"-vf",filter.vf,"-frames:v",String(frames),"-an","-c:v","libx264","-preset","ultrafast","-crf","20",clip],120000);
   clips.push(clip);
