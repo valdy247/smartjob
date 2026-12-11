@@ -88,14 +88,16 @@ export function motionFilter(motion,seconds,fps=24){
 export async function renderDirectedMedia(spec,dir,deps){
  if(spec.visualMode==="cinema")return renderCinemaPilot(spec,dir,deps);
  const {paidFetch,fluxImage,command,duration,progress,reserveCall,checkpoints}=deps;
- const voiceKey=checkpointKey("voice",[BRIAN_C,"eleven_multilingual_v2","es","mp3_44100_128",spec.narration]);
+ const puzzleVoice=Boolean(parsePuzzle(spec));
+ const voiceSettings=puzzleVoice?{stability:0.28,similarity_boost:0.78,style:0.65,use_speaker_boost:true,speed:1.04}:null;
+ const voiceKey=checkpointKey("voice",[BRIAN_C,"eleven_multilingual_v2","es","mp3_44100_128",spec.narration,...(voiceSettings?[voiceSettings]:[])]);
  progress("Buscando narración guardada");
  const savedVoice=checkpoints?await checkpoints.load(voiceKey):null;
  let d;
  if(savedVoice){d=JSON.parse(savedVoice.toString("utf8"));progress("Reutilizando narración Brian C");}
  else{
   progress("Generando narración Brian C con marcas temporales");
-  const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:spec.narration,model_id:"eleven_multilingual_v2",language_code:"es"}),signal:AbortSignal.timeout(120000)});
+  const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:spec.narration,model_id:"eleven_multilingual_v2",language_code:"es",...(voiceSettings?{voice_settings:voiceSettings}:{})}),signal:AbortSignal.timeout(120000)});
   if(!r.ok)throw Error("ElevenLabs: narración no disponible ("+r.status+").");
   d=await r.json();
  }
