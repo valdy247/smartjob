@@ -47,7 +47,7 @@ export async function renderCinemaPilot(spec,dir,deps){
  const {paidFetch,fluxImage,command,duration,progress,reserveCall,jobId}=deps;
  const refs=await privateRefs();
  progress("Escena 1/1: preparando voces del diálogo");
- const response=await paidFetch("https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({inputs:spec.dialogue.map(d=>({text:d.text,voice_id:spec.characters[d.speaker].voiceId})),model_id:"eleven_v3"}),signal:AbortSignal.timeout(120000)});
+ const response=await paidFetch("https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({inputs:spec.dialogue.map(d=>({text:d.text,voice_id:spec.characters[d.speaker].voiceId})),model_id:"eleven_v3",language_code:"es"}),signal:AbortSignal.timeout(120000)});
  if(!response.ok)throw Error("Cinema: ElevenLabs diálogo no disponible ("+response.status+").");
  const data=await response.json();if(typeof data.audio_base64!=="string"||data.audio_base64.length>6_000_000)throw Error("Cinema: audio de referencia inválido.");
  const audio=Buffer.from(data.audio_base64,"base64"),audioFile=path.join(dir,"dialogue-reference.mp3");
@@ -67,7 +67,7 @@ export async function renderCinemaPilot(spec,dir,deps){
  progress("Escena 1/1: Seedance 2.0 animando diálogo y labios");
  // Conservative allowance, not a guaranteed invoice amount. One paid request only.
  await reserveCall("AI Gateway",2.5,{model:CINEMA_MODEL,seconds,basis:"pilot reservation; actual provider usage varies"});
- const result=await generateVideo(args);
+ let result;try{result=await generateVideo(args);}catch{throw Error("Cinema: Seedance 2.0 no completó el video. Consulta el presupuesto antes de reintentar.");}
  const bytes=result.videos?.[0]?.uint8Array;if(!bytes?.length||bytes.length>50*1024*1024)throw Error("Cinema: video inválido.");
  const raw=path.join(dir,"cinema-raw.mp4"),video=path.join(dir,"directed.mp4"),voice=path.join(dir,"actual.mp3");
  await writeFile(raw,bytes);
@@ -84,7 +84,7 @@ export async function renderCinemaPilot(spec,dir,deps){
  if(!tr.ok)throw Error("Cinema: auditoría de diálogo no disponible.");
  const text=(await tr.json()).text,match=dialogueMatch(spec.narration,text);
  // Keep reviewable video even if wording differs; never declare lips verified.
- const review={transcript:text,expected:spec.narration,wordSimilarity:match,dialoguePass:match>=.85,lipSyncVerified:false,characterContinuityVerified:false,requiresHumanReview:true,referenceKeys,audioKey,voiceSegments:segments.map(s=>({speaker:s.dialogue_input_index,start:s.start_time_seconds,end:s.end_time_seconds}))};
+ const review={transcript:text,expected:spec.narration,wordSimilarity:match,dialoguePass:match>=.85,lipSyncVerified:false,characterContinuityVerified:false,requiresHumanReview:true,referenceKeys,audioKey,voiceSegments:segments.map(s=>({turn:s.dialogue_input_index,speaker:spec.dialogue[s.dialogue_input_index].speaker,start:s.start_time_seconds,end:s.end_time_seconds}))};
  const hash=createHash("sha256").update(await readFile(video)).digest("hex");
  return {video,bytes:size,duration:actual,sha256:hash,review};
 }
