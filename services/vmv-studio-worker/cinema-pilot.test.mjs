@@ -11,7 +11,11 @@ test("Cinema has two stable distinct voices and explicit separate speaker turns"
  assert.notEqual(spec.characters[0].voiceId,spec.characters[1].voiceId);
  assert.equal(validateDirected({...a,visualMode:"cinema"}).visualMode,"cinema");
  assert.equal(fingerprintDirected(validateCinema(a)),fingerprintDirected(spec));
- assert.throws(()=>validateCinema({...a,characters:[a.characters[0],{...a.characters[1],voice:"adult_male"}]}));
+ const twoMen=validateCinema({...a,characters:[a.characters[0],{...a.characters[1],voice:"adult_male"}]});
+ assert.notEqual(twoMen.characters[0].voiceId,twoMen.characters[1].voiceId);
+ assert.equal(twoMen.characters[1].voiceId,"unNVcVVQ4kvgfbikXMsp");
+ assert.throws(()=>validateCinema({...a,characters:[a.characters[0],{...a.characters[1],name:a.characters[0].name}]}));
+ assert.throws(()=>validateCinema({...a,characters:a.characters.map(c=>({...c,voice:"adult_female"}))}));
  assert.throws(()=>validateCinema({...a,dialogue:[{speaker:0,text:"Hola"},{speaker:0,text:"Hola"}]}));
 });
 test("Cinema sends image and audio references with timed dialogue, and retains native audio",()=>{
@@ -41,3 +45,5 @@ test("Cinema production uses existing production grant, not a library-only grant
 });
 
 test("2D cartoon characters use locked flat human references instead of fruit prompts",()=>{const s=validateCinema({...a,characters:a.characters.map((c,i)=>({...c,description:"Original human 2D cartoon character, round head, dark outlines and "+(i?"coral":"teal")+" shirt."}))});assert.equal(cartoon2D(s),true);assert.match(characterReferencePrompt(s,s.characters[0]),/flat hand-drawn 2D/);assert.match(cinemaRequest(s,["a","b"],"c",segments,8).prompt,/locked model sheets/);assert.match(characterReferencePrompt(spec,spec.characters[0]),/anthropomorphic fruit/);});
+
+test("2D scene instructions permit explicit camera cuts and intentional wardrobe changes",()=>{const s=validateCinema({...a,characters:a.characters.map(c=>({...c,description:"Original human 2D cartoon character with round white head and thin limbs."})),scenePrompt:"Start together in Cuba, then cut to a video call with a changed uniform."});const p=cinemaRequest(s,["a","b"],"c",segments,8).prompt;assert.match(p,/including specified cuts, close-ups and time jumps/);assert.match(p,/unless the scene explicitly calls for a wardrobe change/);});
