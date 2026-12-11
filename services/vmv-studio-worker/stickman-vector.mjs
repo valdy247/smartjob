@@ -7,8 +7,8 @@ export const WIDTH=720,HEIGHT=1280,FPS=30;
 const TAU=2*Math.PI,ink="#263a40",cream="#faf7ec";
 const palettes={teal:"#409e92",orange:"#e4ae65",red:"#d87568",blue:"#789aaa",gray:"#8b999b",yellow:"#f1cd73"};
 const backgrounds=["city","forest","soil","room","factory","space","plain"];
-const kinds=["human","ant","car","plant","bird","dog","building","seed","money","rocket","sun","earth"];
-const actions=["idle","walk","wave","point","carry","drive","fly","grow","fade","rise","fall"];
+const kinds=["human","ant","car","plant","bird","dog","building","seed","money","rocket","sun","earth","bug","bulb","bowl","smoke","circuit","river"];
+const actions=["idle","walk","wave","point","carry","drive","fly","grow","fade","rise","fall","react","run","kneel","appear"];
 const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
 const ease=n=>{n=clamp(n,0,1);return n*n*(3-2*n);};
 const fmt=n=>Number(n.toFixed(3));
@@ -20,19 +20,24 @@ function number(v,min,max,fallback){if(v===undefined)return fallback;if(typeof v
 export function validateVectorScene(raw){
  if(!raw||!backgrounds.includes(raw.background)||!Array.isArray(raw.actors)||raw.actors.length<1||raw.actors.length>28)throw Error("Invalid vector scene");
  const actors=raw.actors.map(a=>{
-  if(!a||!kinds.includes(a.kind)||!actions.includes(a.action||"idle")||!Object.hasOwn(palettes,a.color||"teal"))throw Error("Invalid vector actor");
+  if(!a||!kinds.includes(a.kind)||!actions.includes(a.action||"idle")||(a.then!==undefined&&!actions.includes(a.then))||!Object.hasOwn(palettes,a.color||"teal"))throw Error("Invalid vector actor");
   const x=number(a.x,-250,970,360),y=number(a.y,-250,1500,760);
-  return {kind:a.kind,action:a.action||"idle",color:a.color||"teal",x,y,toX:number(a.toX,-250,970,x),toY:number(a.toY,-250,1500,y),scale:number(a.scale,.08,3,1),start:number(a.start,0,1,0),end:number(a.end,0,1,1),phase:number(a.phase,0,10,0),flip:a.flip===true};
+  return {kind:a.kind,action:a.action||"idle",color:a.color||"teal",x,y,toX:number(a.toX,-250,970,x),toY:number(a.toY,-250,1500,y),scale:number(a.scale,.08,3,1),start:number(a.start,0,1,0),end:number(a.end,0,1,1),phase:number(a.phase,0,10,0),flip:a.flip===true,...(a.then?{then:a.then,changeAt:number(a.changeAt,.1,.95,.5)}:{})};
  }).map(a=>{if(a.end<=a.start)throw Error("Invalid actor interval");return a;});
- return {background:raw.background,actors};
+ if(raw.pace!==undefined&&!["dynamic","fixed"].includes(raw.pace))throw Error("Invalid vector pace");
+ if(raw.shots!==undefined&&(!Array.isArray(raw.shots)||raw.shots.length<1||raw.shots.length>8||raw.shots.some(i=>!Number.isInteger(i)||i< -1||i>=actors.length)))throw Error("Invalid vector shot focus");
+ return {background:raw.background,actors,...(raw.pace?{pace:raw.pace}:{}),...(raw.shots?{shots:raw.shots}: {})};
 }
 export function humanPose(t,action="walk"){
- const p=t*TAU*1.65,s=action==="walk"?Math.sin(p):0;
- const l=action==="walk"?Math.max(0,Math.cos(p))*20:0,r=action==="walk"?Math.max(0,-Math.cos(p))*20:0;
- const wave=action==="wave"?Math.sin(t*TAU*1.8):0;
- return {bob:action==="walk"?-Math.abs(s)*4:0,
+ const walking=action==="walk"||action==="run",running=action==="run";
+ const p=t*TAU*(running?2.6:1.65),s=walking?Math.sin(p)*(running?1.25:1):0;
+ const l=walking?Math.max(0,Math.cos(p))*(running?32:20):0,r=walking?Math.max(0,-Math.cos(p))*(running?32:20):0;
+ const wave=Math.sin(t*TAU*1.8);
+ if(action==="kneel")return {bob:32,legs:[[[0,-88],[-45,-35],[-12,-32]],[[0,-88],[39,-48],[55,-32]]],arms:[[[0,-148],[-32,-114],[-46,-78]],[[0,-148],[40,-115],[68,-75]]]};
+ if(action==="react")return {bob:Math.sin(t*TAU*2)*3,legs:[[[0,-88],[-25,-45],[-36,0]],[[0,-88],[25,-45],[36,0]]],arms:[[[0,-148],[-55,-174],[-65,-224+wave*6]],[[0,-148],[55,-174],[65,-224-wave*6]]]};
+ return {bob:walking?-Math.abs(s)*4:0,
  legs:[[[0,-88],[-22+s*28,-45-l],[-20+s*54,-l]],[[0,-88],[22-s*28,-45-r],[20-s*54,-r]]],
- arms:[[[0,-148],[-35-s*20,-117],[-50-s*25,-92]],action==="wave"?[[0,-148],[41,-175],[64+wave*14,-220+wave*8]]:action==="point"?[[0,-148],[39,-135],[91,-135]]:action==="carry"?[[0,-148],[33,-132],[55,-152]]:[[0,-148],[35+s*20,-117],[50+s*25,-92]]]};
+ arms:[[[0,-148],[-35-s*20,-117],[-50-s*25,-92]],action==="wave"?[[0,-148],[41,-175],[64+wave*14,-220+wave*8]]:action==="point"?[[0,-148],[39,-135+wave*3],[91,-135+wave*7]]:action==="carry"?[[0,-148],[33,-132],[55,-152]]:[[0,-148],[35+s*20,-117],[50+s*25,-92]]]};
 }
 export function antPose(t){return Array.from({length:6},(_,i)=>Math.sin(t*TAU*3+(i%2)*Math.PI+(i>=3?Math.PI:0)));}
 function human(t,action,color){
@@ -44,7 +49,8 @@ function human(t,action,color){
  a+=ell(0,-204,46,46,cream,ink,5);
  const blink=Math.sin(t*1.4)>.994;
  a+=ell(-16,-211,4.5,blink?1:7,ink)+ell(16,-211,4.5,blink?1:7,ink);
- a+='<path d="M-14 -192 Q0 -177 14 -192" fill="none" stroke="'+ink+'" stroke-width="4" stroke-linecap="round"/>';
+ if(action==="react"){a+=ell(0,-187,9,12,ink)+line([[-24,-228],[-8,-233]],ink,3)+line([[8,-233],[24,-228]],ink,3);}
+ else a+='<path d="M-14 -192 Q0 -177 14 -192" fill="none" stroke="'+ink+'" stroke-width="4" stroke-linecap="round"/>';
  return a+"</g>";
 }
 function ant(t,action){
@@ -58,7 +64,7 @@ function car(t,color){let a='<path d="M-90 0 L-83 -34 -47 -43 -18 -76 48 -76 78 
  for(const x of [-58,72]){a+=ell(x,0,20,20,ink)+ell(x,0,11,11,"#c9d9d7");const z=t*9;a+=line([[x+Math.cos(z)*9,Math.sin(z)*9],[x-Math.cos(z)*9,-Math.sin(z)*9]],ink,3);}return a;}
 function plant(t){const sway=Math.sin(t*2)*8;return line([[0,0],[sway*.3,-50],[sway,-110]],"#4f7950",7)+ell(-24+sway*.5,-64,28,13,"#5d9766")+ell(24+sway*.8,-91,28,13,"#75a56e");}
 function bird(t){const f=Math.sin(t*TAU*2.2)*35;return ell(0,0,24,12,ink)+line([[-4,0],[-25,-18+f],[-53,-9+f]],ink,5)+line([[4,0],[25,-18+f],[53,-9+f]],ink,5);}
-function dog(t){const w=Math.sin(t*8)*13;return ell(0,-36,40,23,"#b58b62",ink,3)+ell(35,-56,23,22,"#c59d73",ink,3)+ell(45,-60,3,3,ink)+line([[-27,-32],[-30,0]],ink,7)+line([[23,-32],[25,0]],ink,7)+line([[-39,-42],[-60,-58+w]],ink,6);}
+function dog(t,action){const w=Math.sin(t*8)*13,g=action==="walk"||action==="run"?Math.sin(t*TAU*2.3)*17:0;return ell(0,-36,40,23,"#b58b62",ink,3)+ell(35,-56,23,22,"#c59d73",ink,3)+ell(45,-60,3,3,ink)+line([[-27,-32],[-30+g,0]],ink,7)+line([[23,-32],[25-g,0]],ink,7)+line([[-39,-42],[-60,-58+w]],ink,6);}
 function building(color){let a=rect(-40,-180,80,180,color,3);for(let i=0;i<5;i++)for(let j=0;j<3;j++)a+=rect(-28+j*20,-168+i*32,10,16,"#cbd5d3",1);return a;}
 function rocket(t){return '<path d="M-22 0 L-20 -83 Q0 -125 20 -83 L22 0Z" fill="#eef2ed" stroke="'+ink+'" stroke-width="4"/>'+ell(0,-65,10,12,"#76a8b6",ink,2)+'<path d="M-13 0 L0 '+fmt(38+Math.sin(t*18)*12)+' L13 0Z" fill="#e9ab58"/>';}
 function earth(t){let a=ell(0,0,81,81,"#6dabbc",ink,4);a+='<g transform="rotate('+fmt(t*12)+')"><path d="M-56 -20 Q-43 -68 -4 -55 L20 -20 -3 5 -35 13Z M10 28 L51 7 58 39 26 63Z" fill="#7baa78"/></g>';return a;}
@@ -73,30 +79,62 @@ function back(scene,t){
  return a;
 }
 function actor(a,t,p){
+ const action=a.then&&p>=a.changeAt?a.then:a.action;
  const u=ease((p-a.start)/(a.end-a.start)),x=a.x+(a.toX-a.x)*u,y=a.y+(a.toY-a.y)*u,local=t+a.phase,color=palettes[a.color];
  let s=a.scale,alpha=1,b="";
  if(a.action==="grow")s*=Math.max(.02,u);
  if(a.action==="fade")alpha=1-u;
+ if(a.action==="appear")alpha=u;
  switch(a.kind){
- case "human":b=human(local,a.action,color);break;
- case "ant":b=ant(local,a.action);break;
+ case "human":b=human(local,action,color);break;
+ case "ant":b=ant(local,action);break;
  case "car":b=car(a.action==="drive"?local:0,color);break;
  case "plant":b=plant(local);break;
  case "bird":b=bird(local);break;
- case "dog":b=dog(local);break;
+ case "dog":b=dog(local,action);break;
  case "building":b=building(color);break;
  case "rocket":b=rocket(local);break;
  case "earth":b=earth(local);break;
  case "money":b=rect(-25,-11,50,22,"#89bb8e",3)+ell(0,0,9,8,"#c5dfad");break;
  case "seed":b=ell(0,0,17,9,"#c4a04d");break;
  case "sun":b=ell(0,0,68,68,"#f2cc79");break;
+ case "bug":b=ell(0,0,20,28,color,ink,3)+ell(0,-28,12,12,ink)+line([[0,-26],[0,26]],ink,3);for(let i=0;i<3;i++){const z=-17+i*17,k=Math.sin(local*TAU*3+i)*8;b+=line([[-10,z],[-28,z+k]],ink,3)+line([[10,z],[28,z-k]],ink,3);}break;
+ case "bulb":b=ell(0,-35,38,42,action==="fade"?"#a5ada8":"#ffe49a",ink,4)+rect(-17,0,34,22,ink,4);if(action!=="fade")for(let i=0;i<8;i++){const k=i*TAU/8;b+=line([[52*Math.cos(k),-35+52*Math.sin(k)],[65*Math.cos(k),-35+65*Math.sin(k)]],"#dbad58",4);}break;
+ case "bowl":b='<path d="M-48 0 Q-40 35 0 35 Q40 35 48 0Z" fill="'+color+'" stroke="'+ink+'" stroke-width="4"/>'+ell(0,0,48,12,"#c2c8c2",ink,3);break;
+ case "smoke":for(let i=0;i<5;i++){const v=((local*.5+i*.2)%1);b+=ell(Math.sin(v*7+i)*25,-v*145,17+v*20,16+v*19,"#687b7e"+Math.round((1-v)*150).toString(16).padStart(2,"0"));}break;
+ case "circuit":b=rect(-65,-65,130,130,ink,12)+rect(-42,-42,84,84,"#9bd1b6",8);for(let i=0;i<5;i++){const z=-46+i*23;b+=line([[-88,z],[-65,z]],ink,5)+line([[65,z],[88,z]],ink,5);}b+=ell(0,0,15+3*Math.sin(local*7),15+3*Math.sin(local*7),"#f1cd73");break;
+ case "river":b='<path d="M-160 15 Q-80 -28 0 0 T160 -15 L160 70 Q80 90 0 65 T-160 90Z" fill="#78b1bf"/>';for(let i=0;i<4;i++)b+=line([[-130+i*70,25+Math.sin(local*2+i)*5],[-95+i*70,25+Math.sin(local*2+i)*5]],"#e5efe7",3);break;
  }
  return wrap(x,y,s,a.flip?-1:1,alpha,b);
+}
+// Hard cuts between deliberate wide, medium and detail framings. Camera follows real animated actors.
+export function shotPlan(scene,seconds){
+ if(scene.pace!=="dynamic")return [{start:0,end:seconds,focus:-1}];
+ const count=Math.max(1,Math.ceil(seconds/2.8));
+ const choices=scene.shots||[-1,...scene.actors.map((_,i)=>i)];
+ return Array.from({length:count},(_,i)=>({start:seconds*i/count,end:seconds*(i+1)/count,focus:choices[i%choices.length]}));
+}
+export function cameraFrame(scene,t,seconds){
+ if(scene.pace!=="dynamic")return [0,0,720,1280];
+ const plan=shotPlan(scene,seconds),i=Math.min(plan.length-1,Math.max(0,Math.floor(t/seconds*plan.length))),shot=plan[i];
+ const q=clamp((t-shot.start)/(shot.end-shot.start),0,1),p=clamp(t/seconds,0,1);
+ const a=scene.actors[shot.focus];
+ let z=1.02+.045*ease(q),cx=360,cy=610;
+ if(a){
+  const u=ease((p-a.start)/(a.end-a.start));
+  cx=a.x+(a.toX-a.x)*u;
+  cy=a.y+(a.toY-a.y)*u-(a.kind==="human"?126:a.kind==="plant"?55:a.kind==="building"?90:0)*a.scale;
+  z=(i%2===0?1.35:1.55)+.10*ease(q);
+  if(a.kind==="human")z=Math.min(z,2.7/a.scale);
+  z=Math.max(1.05,z);
+ }
+ const w=720/z,h=1280/z;
+ return [clamp(cx-w/2,0,720-w),clamp(cy-h*.48,0,1280-h),w,h].map(fmt);
 }
 export function frameSVG(scene,t,seconds){
  if(!Number.isFinite(seconds)||seconds<=0||!Number.isFinite(t))throw Error("Invalid frame timing");
  const p=clamp(t/seconds,0,1);
- return '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280" viewBox="0 0 720 1280">'+back(scene.background,t)+scene.actors.map(a=>actor(a,t,p)).join("")+"</svg>";
+ return '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280" viewBox="'+cameraFrame(scene,t,seconds).join(" ")+'">'+back(scene.background,t)+scene.actors.map(a=>actor(a,t,p)).join("")+"</svg>";
 }
 export async function renderVectorClip(scene,seconds,file){
  const spec=validateVectorScene(scene);
