@@ -13,9 +13,10 @@ export async function youtubeRelay(method,data,{fetcher=fetch,secret=process.env
   const r=await fetcher(ENDPOINT,{method,headers:{"x-vmv-timestamp":timestamp,"x-vmv-signature":signature,"content-type":"application/json"},...(method==="POST"?{body}:{}),cache:"no-store",redirect:"error",signal:AbortSignal.timeout(method==="POST"?175000:20000)});
   const d=await r.json();if(!r.ok){const messages={upload_permission:"Autoriza publicación de YouTube desde YouTube Studio de VMV.",invalid_grant:"Google requiere reconectar el canal.",wrong_channel:"El canal no corresponde a @ValdyMena.",existing_attempt:"Ya existe un intento; consulta su estado, no repitas.",invalid_media:"El archivo no pasó la verificación.",invalid_input:"Datos de publicación inválidos.",invalid_time:"Fecha inválida.",backend_unavailable:"Registro no disponible.",grant_unavailable:"No se pudo leer autorización."};return {error:messages[d.error]||"Resultado no confirmado. Consulta el registro antes de repetir."};}
   if(method==="GET")return {connected:d.connected===true,canUpload:d.canUpload===true,channel:"@ValdyMena"};
+  if(data?.action==="analytics"){if(d.action!=="analytics")return {error:"Estadísticas aún no disponibles."};return {connected:d.connected===true,canUpload:d.canUpload===true,channel:d.channel??null,recent:d.recent??[],recentAvailable:d.recentAvailable===true,observedAt:d.observedAt??null,analyticsAvailable:d.analyticsAvailable===true,analytics:d.analytics??null,analyticsError:d.analyticsError??null};}
   if(d.accepted!==true||!(/^[A-Za-z0-9_-]{11}$/).test(d.id||""))return {error:"Resultado no confirmado. Consulta el registro."};
   return {accepted:true,id:d.id,url:"https://www.youtube.com/watch?v="+d.id,privacy:d.privacy??null,publishAt:d.publishAt??null,processing:d.processing??null};
- }catch{return {error:method==="POST"?"Resultado no confirmado. No repitas: consulta el registro de publicación.":"No se pudo consultar YouTube."};}
+ }catch{return {error:data?.action==="analytics"?"No se pudieron consultar estadísticas.":method==="POST"?"Resultado no confirmado. No repitas: consulta el registro de publicación.":"No se pudo consultar YouTube."};}
 }
 export async function readYouTubeReceipt(id,db){
  if(!uuid.test(id||""))throw Error("ID inválido");
