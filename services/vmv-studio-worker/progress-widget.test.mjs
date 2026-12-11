@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import {createPoller,progressView,safeVideoUrl,POLL_MS,PROGRESS_TOOL} from "./progress-state.mjs";
-import {progressToolMetadata,createMcpBridge} from "./chatgpt-mcp.mjs";
+import {progressToolMetadata,importToolMetadata,createMcpBridge} from "./chatgpt-mcp.mjs";
 import {Readable} from "node:stream";
 const id="11111111-1111-4111-8111-111111111111";
 const key="22222222-2222-4222-8222-22222222222233333333-3333-4333-8333-333333333333";
@@ -45,4 +45,16 @@ test("MCP progress calls are authorized, ready links only returned by existing j
   ctx.db=async()=>[{payload:{aud:"https://smartjob-sfv5.onrender.com/mcp",scope:"vmv:library vmv:produce"}}];
   assert.equal((await run()).structuredContent.videoUrl,videoUrl);assert.deepEqual(calls,[[id,true]]);
  }finally{if(old===undefined)delete process.env.VMV_VIRAL_SECRET;else process.env.VMV_VIRAL_SECRET=old;}
+});
+
+test("direct import does not mount a widget; manual fallback stays available",()=>{
+ const list=importToolMetadata(),direct=list.find(t=>t.name==="vmv_import_video"),picker=list.find(t=>t.name==="vmv_select_import_video"),download=list.find(t=>t.name==="vmv_import_download");
+ assert.deepEqual(direct._meta["openai/fileParams"],["file"]);
+ assert.equal(direct._meta.ui.resourceUri,undefined);
+ assert.equal(direct._meta["openai/outputTemplate"],undefined);
+ assert.deepEqual(direct._meta.ui.visibility,["model"]);
+ assert.equal(picker.annotations.readOnlyHint,true);
+ assert.ok(picker._meta.ui.resourceUri);
+ assert.deepEqual(download._meta.ui.visibility,["app"]);
+ for(const t of list)assert.deepEqual(t.securitySchemes[0].scopes,["vmv:library"]);
 });
