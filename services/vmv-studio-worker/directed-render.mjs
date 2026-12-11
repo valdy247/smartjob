@@ -2,6 +2,7 @@ import {writeFile,stat} from "node:fs/promises";
 import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
+import {seedancePlan,animateSeedance,seedanceClipFilter} from "./seedance-directed.mjs";
 import {speechTimeline} from "./speech-timeline.mjs";
 import {validateVectorScene,renderVectorClip,FPS} from "./stickman-vector.mjs";
 
@@ -24,18 +25,21 @@ export function validateDirected(a){
   })};
  }
  const visualMode=a.visualMode??"illustration";
- if(!["illustration","stickman"].includes(visualMode))throw Error("Modo visual inválido.");
+ if(!["illustration","stickman","seedance"].includes(visualMode))throw Error("Modo visual inválido.");
+ const seedance=visualMode==="seedance";
+ if(seedance&&(!field(a.storyBible,20,650)||a.scenes.length<6||a.scenes.length>8))throw Error("Solicitud dirigida Seedance: requiere 6–8 escenas y una descripción común de personajes.");
  const scenes=a.scenes.map(s=>{
-  if(!s||!field(s.narration,8,360)||(visualMode==="illustration"&&(!field(s.imagePrompt,12,650)||!moves.includes(s.motion||"push"))))throw Error("Escena inválida: narración, descripción visual y movimiento.");
+  if(!s||!field(s.narration,8,360)||(visualMode!=="stickman"&&(!field(s.imagePrompt,12,650)||!moves.includes(s.motion||"push"))))throw Error("Escena inválida: narración, descripción visual y movimiento.");
   const speech=s.narration.trim().replace(/\s+/gu," ");
   if(speech.split(" ").length>45)throw Error("Cada escena admite hasta 45 palabras.");
   return visualMode==="stickman"?{speech,vector:validateVectorScene(s.vector)}:{speech,imagePrompt:s.imagePrompt.trim(),motion:s.motion||"push"};
  });
  const narration=scenes.map(s=>s.speech).join(" ");
  if(narration.length>1800||narration.split(" ").length>250)throw Error("La narración supera el límite de 1800 caracteres o 250 palabras.");
+ if(seedance&&(narration.split(" ").length<45||narration.split(" ").length>95||scenes.some(s=>s.speech.split(" ").length>18)))throw Error("La narración Seedance requiere entre 45 y 95 palabras, máximo 18 por escena.");
  const caption=a.caption??"";
  if(typeof caption!=="string"||caption.length>2500||/[\u0000-\u0008\u000b-\u001f\u007f]/.test(caption))throw Error("Descripción social inválida.");
- return {requestId:a.requestId.toLowerCase(),title:a.title.trim(),scenes,narration,caption,voiceId:BRIAN_C,...(visualMode==="stickman"?{visualMode}: {})};
+ return {requestId:a.requestId.toLowerCase(),title:a.title.trim(),scenes,narration,caption,voiceId:BRIAN_C,...(visualMode==="stickman"?{visualMode}:seedance?{visualMode,storyBible:a.storyBible.trim()}: {})};
 }
 export function fingerprintDirected(spec){return createHash("sha256").update(JSON.stringify(spec)).digest("hex");}
 function time(t){const n=Math.max(0,Math.round(t*100)),h=Math.floor(n/360000),m=Math.floor(n/6000)%60,s=Math.floor(n/100)%60;return h+":"+String(m).padStart(2,"0")+":"+String(s).padStart(2,"0")+"."+String(n%100).padStart(2,"0");}
@@ -77,7 +81,7 @@ export function motionFilter(motion,seconds,fps=24){
  return {frames,vf:"scale=1440:2560:force_original_aspect_ratio=increase,crop=1440:2560,zoompan=z='"+z+"':x='"+x+"':y='"+y+"':d="+frames+":s=720x1280:fps="+fps+",format=yuv420p"};
 }
 export async function renderDirectedMedia(spec,dir,deps){
- const {paidFetch,fluxImage,command,duration,progress}=deps;
+ const {paidFetch,fluxImage,command,duration,progress,reserveCall}=deps;
  progress("Generando narración Brian C con marcas temporales");
  const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:spec.narration,model_id:"eleven_multilingual_v2",language_code:"es"}),signal:AbortSignal.timeout(120000)});
  if(!r.ok)throw Error("ElevenLabs: narración no disponible ("+r.status+").");
@@ -88,13 +92,15 @@ export async function renderDirectedMedia(spec,dir,deps){
  const total=await duration(audio);if(!Number.isFinite(total)||total<5||total>150)throw Error("Duración de narración fuera del límite.");
  const words=wordsFromAlignment(d.alignment,spec.narration,total);
  const timeline=speechTimeline(spec.scenes,total,d.alignment);
- const vector=spec.visualMode==="stickman",fps=vector?FPS:24,clips=[];
+ const vector=spec.visualMode==="stickman",seedance=spec.visualMode==="seedance",fps=vector?FPS:24,clips=[];
+ const plan=seedance?seedancePlan(timeline.segments,total):null;
  for(let i=0;i<spec.scenes.length;i++){
   const scene=spec.scenes[i],seg=timeline.segments[i];
-  progress("Escena "+(i+1)+"/"+spec.scenes.length+(vector?": animación vectorial":": ilustración y movimiento"));
+  progress("Escena "+(i+1)+"/"+spec.scenes.length+(vector?": animación vectorial":seedance?": animación Seedance":": ilustración y movimiento"));
   const image=path.join(dir,"scene-"+i+".jpg"),clip=path.join(dir,"clip-"+i+".mp4");
   const start=Math.round(seg.start*fps),end=Math.round(seg.end*fps),frames=Math.max(2,end-start);
   if(vector){await renderVectorClip(scene.vector,frames/fps,clip);clips.push(clip);continue;}
+  if(seedance){const raw=path.join(dir,"seedance-"+i+".mp4"),entry=plan[i];await animateSeedance({scene,bible:spec.storyBible,seconds:entry.seconds,file:raw,reserveCall});const actual=await duration(raw);await command("ffmpeg",["-y","-i",raw,"-vf",seedanceClipFilter(entry.frames,actual),"-frames:v",String(entry.frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20",clip],120000);const normalized=await duration(clip);if(Math.abs(normalized-entry.frames/24)>.15)throw Error("Duración de clip Seedance incorrecta.");clips.push(clip);continue;}
   await writeFile(image,await fluxImage("Vertical 9:16 cinematic editorial illustration, coherent with the storyboard, no words, captions, logos or watermark. Keep lower fifth uncluttered for captions. "+scene.imagePrompt,720,1280));
   const filter=motionFilter(scene.motion,frames/fps,fps);
   await command("ffmpeg",["-y","-i",image,"-vf",filter.vf,"-frames:v",String(frames),"-an","-c:v","libx264","-preset","ultrafast","-crf","20",clip],120000);
