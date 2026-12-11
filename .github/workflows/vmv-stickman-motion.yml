@@ -1,0 +1,18 @@
+name: Stickman vector motion check
+on:
+  push:
+    branches: [feat/vmv-stickman-vector-motion]
+  pull_request:
+    paths:
+      - 'services/vmv-studio-worker/**'
+      - '.github/workflows/vmv-stickman-motion.yml'
+permissions:
+  contents: read
+jobs:
+  motion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build existing worker and execute animation tests
+        run: docker build -t vmv-stickman-test services/vmv-studio-worker
