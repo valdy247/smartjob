@@ -3,6 +3,7 @@ import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
 import {seedancePlan,animateSeedance,seedanceClipFilter} from "./seedance-directed.mjs";
+import {validateCinema,renderCinemaPilot} from "./cinema-pilot.mjs";
 import {speechTimeline} from "./speech-timeline.mjs";
 import {validateVectorScene,renderVectorClip,FPS} from "./stickman-vector.mjs";
 
@@ -12,6 +13,7 @@ export const directedId=value=>typeof value==="string"&&UUID.test(value);
 const moves=["push","pull","pan-left","pan-right","still"];
 function field(v,min,max){return typeof v==="string"&&v.trim().length>=min&&v.trim().length<=max&&!/[\u0000-\u001f\u007f{}\\]/u.test(v);}
 export function validateDirected(a){
+ if(a?.visualMode==="cinema")return validateCinema(a);
  if(!a||!directedId(a.requestId)||!field(a.title,3,160)||!Array.isArray(a.scenes)||a.scenes.length<3||a.scenes.length>15)throw Error("Solicitud dirigida inválida: título, UUID y 3–15 escenas.");
  // Backwards-compatible explicit vector scene transport for older MCP clients.
  const prefix="VMV-STICKMAN-V1:";
@@ -81,6 +83,7 @@ export function motionFilter(motion,seconds,fps=24){
  return {frames,vf:"scale=1440:2560:force_original_aspect_ratio=increase,crop=1440:2560,zoompan=z='"+z+"':x='"+x+"':y='"+y+"':d="+frames+":s=720x1280:fps="+fps+",format=yuv420p"};
 }
 export async function renderDirectedMedia(spec,dir,deps){
+ if(spec.visualMode==="cinema")return renderCinemaPilot(spec,dir,deps);
  const {paidFetch,fluxImage,command,duration,progress,reserveCall}=deps;
  progress("Generando narración Brian C con marcas temporales");
  const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:spec.narration,model_id:"eleven_multilingual_v2",language_code:"es"}),signal:AbortSignal.timeout(120000)});
