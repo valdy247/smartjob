@@ -239,7 +239,13 @@ async function runDirected(job,spec){
   job.state="working";job.step="Preparando producción dirigida";await persist(job,"working");
   const script={hook:spec.scenes[0].speech,closing:spec.scenes.at(-1).speech,questions:[],videoFormat:"directed",socialTitle:spec.title,socialCaption:spec.caption,storyboard:spec.scenes,...(spec.visualMode==="cinema"?{characters:spec.characters,dialogue:spec.dialogue,scenePrompt:spec.scenePrompt}:{})};
   await db("videos?id=eq."+job.id,"PATCH",{script,status:"rendering"});
-  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,reserveCall,jobId:job.id,progress:step=>{job.step=step;}});
+  let reusableCinemaRefs;
+  if(spec.visualMode==="cinema"){
+   const prior=await db("videos?status=eq.failed&topic=eq."+encodeURIComponent(spec.title)+"&select=id,script&order=created_at.desc&limit=5").catch(()=>[]);
+   const match=prior.find(v=>directedId(v.id)&&v.id!==job.id&&v.script?.characters?.length===2&&spec.characters.every((ch,i)=>["name","description","voice","voiceId"].every(k=>ch[k]===v.script.characters[i]?.[k])));
+   if(match)reusableCinemaRefs=[match.id+"/character-0.jpg",match.id+"/character-1.jpg"];
+  }
+  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,reserveCall,jobId:job.id,reusableCinemaRefs,progress:step=>{job.step=step;}});
   job.cinemaReview=media.review;job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
   job.step="Almacenando MP4 para revisión";
   await storeVideo(job,media.video);
