@@ -20,7 +20,7 @@ async function paidFetch(url,opts){const research=url.endsWith("/responses"),voi
 const jobs=new Map();
 function dbHeaders(){const k=process.env.VMV_SUPABASE_SECRET_KEY;if(!k||process.env.VMV_SUPABASE_URL!=="https://sxwxxnkjvtrscslcpudy.supabase.co")throw Error("VMV database not configured");return {apikey:k,...(k.startsWith("eyJ")?{Authorization:"Bearer "+k}:{})};}
 async function db(table,method="GET",data){const r=await fetch(process.env.VMV_SUPABASE_URL+"/rest/v1/"+table,{method,headers:{...dbHeaders(),"Accept-Profile":"vmv_viral","Content-Profile":"vmv_viral","Content-Type":"application/json",Prefer:"return=representation"},body:data===undefined?undefined:JSON.stringify(data),signal:AbortSignal.timeout(15000)});if(!r.ok){const e=await r.json().catch(()=>({}));const known=["Monthly budget unavailable","Emergency stop","Job already active"];throw Error(known.includes(e.message)?e.message:"VMV database "+r.status);}const raw=await r.text();if(!raw.trim()){if(table==="rpc/record_estimated_call")return null;throw Error("Respuesta vacía de Supabase: "+table.split("?")[0]);}try{return JSON.parse(raw);}catch{throw Error("Respuesta inválida de Supabase: "+table.split("?")[0]);}}
-async function persist(job,state){await db("jobs?id=eq."+job.id,"PATCH",{state,data:{step:job.step,voiceId:job.voiceId,audience:job.audience,downloadKey:job.downloadKey,duration:job.duration,questions:job.questions,socialCaption:job.socialCaption,title:job.title,coverData:job.coverData,events:job.events,directed:job.directed,inputHash:job.inputHash}});}
+async function persist(job,state){await db("jobs?id=eq."+job.id,"PATCH",{state,data:{step:job.step,voiceId:job.voiceId,audience:job.audience,downloadKey:job.downloadKey,duration:job.duration,questions:job.questions,socialCaption:job.socialCaption,title:job.title,coverData:job.coverData,events:job.events,directed:job.directed,inputHash:job.inputHash,cinemaReview:job.cinemaReview}});}
 async function storeVideo(job,file){const size=(await stat(file)).size;const stream=createReadStream(file);try{const r=await fetch(process.env.VMV_SUPABASE_URL+"/storage/v1/object/vmv-viral-media/"+job.id+".mp4",{method:"POST",headers:{...dbHeaders(),"Content-Type":"video/mp4","Content-Length":String(size)},body:stream,duplex:"half",signal:AbortSignal.timeout(120000)});if(!r.ok)throw Error("VMV storage "+r.status);}finally{stream.destroy();}}
 function videoFilename(topic){const slug=String(topic||"curiosidades variadas").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,90).replace(/-+$/,"");return "VMV-Viral-"+(slug||"curiosidades")+".mp4";}
 async function savedJob(id){if(!/^[0-9a-f-]{36}$/.test(id||""))return null;const rows=await db("jobs?id=eq."+id+"&select=id,state,data");const j=rows[0];if(!j)return null;const videos=await db("videos?id=eq."+id+"&select=topic");return {id:j.id,state:j.state,...j.data,topic:videos[0]?.topic};}
@@ -220,7 +220,7 @@ function prune(){for(const [id,job] of jobs){if(job.finished&&Date.now()-job.fin
 // Directed mode shares the existing queue, budget RPCs, provider functions and storage.
 // It is not eligible for GPT Plan until explicitly approved after review.
 const DIRECTED_ROOT="https://smartjob-sfv5.onrender.com";
-function directedState(job){return {id:job.id,state:job.state,step:job.step,duration:job.duration??null,title:job.title||job.topic||null};}
+function directedState(job){return {id:job.id,state:job.state,step:job.step,duration:job.duration??null,title:job.title||job.topic||null,...(job.cinemaReview?{cinemaReview:job.cinemaReview}:{})};}
 async function getDirectedVideo(id,withFile=false){
  if(!directedId(id))throw Error("Identificador de video inválido.");
  const job=jobs.get(id)||await savedJob(id);
@@ -237,13 +237,13 @@ async function runDirected(job,spec){
  try{
   dir=await mkdtemp(path.join(tmpdir(),"vmv-directed-"));
   job.state="working";job.step="Preparando producción dirigida";await persist(job,"working");
-  const script={hook:spec.scenes[0].speech,closing:spec.scenes.at(-1).speech,questions:[],videoFormat:"directed",socialTitle:spec.title,socialCaption:spec.caption,storyboard:spec.scenes};
+  const script={hook:spec.scenes[0].speech,closing:spec.scenes.at(-1).speech,questions:[],videoFormat:"directed",socialTitle:spec.title,socialCaption:spec.caption,storyboard:spec.scenes,...(spec.visualMode==="cinema"?{characters:spec.characters,dialogue:spec.dialogue,scenePrompt:spec.scenePrompt}:{})};
   await db("videos?id=eq."+job.id,"PATCH",{script,status:"rendering"});
-  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,reserveCall,progress:step=>{job.step=step;}});
-  job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
+  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,reserveCall,jobId:job.id,progress:step=>{job.step=step;}});
+  job.cinemaReview=media.review;job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
   job.step="Almacenando MP4 para revisión";
   await storeVideo(job,media.video);
-  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:spec.visualMode==="stickman"?"Stickman":spec.visualMode==="seedance"?"Historias Seedance":"Producción dirigida",visualMode:spec.visualMode||"illustration",duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false}});
+  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:spec.visualMode==="stickman"?"Stickman":spec.visualMode==="seedance"?"Historias Seedance":spec.visualMode==="cinema"?"Cinema Engine":"Producción dirigida",visualMode:spec.visualMode||"illustration",duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false,...(media.review?{cinemaReview:media.review}:{})}});
   job.step="Video listo para revisión";await persist(job,"ready");job.state="ready";job.finished=Date.now();
  }catch(e){
   job.state="failed";job.step=safeErr(e);job.finished=Date.now();
@@ -275,6 +275,7 @@ async function approveDirected(id,confirmed){
  const rows=await db("videos?id=eq."+id+"&status=eq.ready&select=id,metadata,media_path");
  const row=rows[0],m=row?.metadata;
  if(!row||row.media_path!==id+".mp4"||!m||!["chatgpt_directed","chatgpt"].includes(m.source)||!/^[a-f0-9]{64}$/.test(m.sha256||"")||!Number.isInteger(m.bytes))throw Error("Archivo no válido para aprobación.");
+ if(m.visualMode==="cinema"&&m.cinemaReview?.dialoguePass!==true)throw Error("Requiere aprobación: el diálogo generado no superó la verificación de palabras.");
  if(m.source==="chatgpt"&&m.approved===true)return {id,approved:true,published:false,scheduled:false};
  const changed=await db("videos?id=eq."+id+"&status=eq.ready&metadata->>source=eq.chatgpt_directed","PATCH",{metadata:{...m,source:"chatgpt",approved:true,approvedAt:new Date().toISOString()}});
  if(!changed?.length)throw Error("No se pudo confirmar la aprobación.");
