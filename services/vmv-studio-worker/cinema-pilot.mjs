@@ -8,7 +8,7 @@ export const CINEMA_BUCKET="vmv-cinema-refs";
 const safeText=(v,min,max)=>typeof v==="string"&&v.trim().length>=min&&v.trim().length<=max&&!/[\u0000-\u001f\u007f{}\\]/u.test(v);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function validateCinema(a){
- if(!uuid.test(a?.requestId||"")||!safeText(a.title,3,160)||!safeText(a.scenePrompt,30,650)||!Array.isArray(a.characters)||a.characters.length!==2||!Array.isArray(a.dialogue)||a.dialogue.length<2||a.dialogue.length>3)throw Error("Solicitud dirigida Cinema: requiere dos personajes, 2–3 intervenciones y una escena.");
+ if(!uuid.test(a?.requestId||"")||!safeText(a.title,3,160)||!safeText(a.scenePrompt,30,650)||!Array.isArray(a.characters)||a.characters.length!==2||!Array.isArray(a.dialogue)||a.dialogue.length<2||a.dialogue.length>8)throw Error("Solicitud dirigida Cinema: requiere dos personajes, 2–8 intervenciones y una escena.");
  const characters=a.characters.map(c=>{
   if(!safeText(c?.name,2,40)||!safeText(c.description,30,350)||!["adult_male","adult_female"].includes(c.voice))throw Error("Solicitud dirigida Cinema: personaje o voz inválidos.");
   return {name:c.name.trim(),description:c.description.trim(),voice:c.voice,voiceId:c.voice==="adult_male"?"Czw3Dn181ypdrCOnPfif":"nTkjq09AuYgsNR8E4sDe"};
@@ -18,7 +18,7 @@ export function validateCinema(a){
  if(characters[0].voiceId===characters[1].voiceId)throw Error("Solicitud dirigida Cinema: las voces deben ser distintas.");
  const dialogue=a.dialogue.map(d=>{if(![0,1].includes(d?.speaker)||!safeText(d.text,2,100))throw Error("Solicitud dirigida Cinema: diálogo inválido.");return {speaker:d.speaker,text:d.text.trim()};});
  const narration=dialogue.map(d=>d.text).join(" ");
- if(new Set(dialogue.map(d=>d.speaker)).size!==2||narration.split(/\s+/).length>24)throw Error("Solicitud dirigida Cinema: ambas voces deben hablar; máximo 24 palabras.");
+ if(new Set(dialogue.map(d=>d.speaker)).size!==2)throw Error("Solicitud dirigida Cinema: ambas voces deben hablar.");
  const caption=a.caption??"";if(typeof caption!=="string"||caption.length>2500)throw Error("Descripción social inválida.");
  return {requestId:a.requestId.toLowerCase(),title:a.title.trim(),visualMode:"cinema",characters,dialogue,scenePrompt:a.scenePrompt.trim(),caption,voiceId:"cinema-dialogue",narration,scenes:[{speech:narration,imagePrompt:a.scenePrompt.trim()}]};
 }

@@ -47,3 +47,15 @@ test("Cinema production uses existing production grant, not a library-only grant
 test("2D cartoon characters use locked flat human references instead of fruit prompts",()=>{const s=validateCinema({...a,characters:a.characters.map((c,i)=>({...c,description:"Original human 2D cartoon character, round head, dark outlines and "+(i?"coral":"teal")+" shirt."}))});assert.equal(cartoon2D(s),true);assert.match(characterReferencePrompt(s,s.characters[0]),/flat hand-drawn 2D/);assert.match(cinemaRequest(s,["a","b"],"c",segments,8).prompt,/locked model sheets/);assert.match(characterReferencePrompt(spec,spec.characters[0]),/anthropomorphic fruit/);});
 
 test("2D scene instructions permit explicit camera cuts and intentional wardrobe changes",()=>{const s=validateCinema({...a,characters:a.characters.map(c=>({...c,description:"Original human 2D cartoon character with round white head and thin limbs."})),scenePrompt:"Start together in Cuba, then cut to a video call with a changed uniform."});const p=cinemaRequest(s,["a","b"],"c",segments,8).prompt;assert.match(p,/including specified cuts, close-ups and time jumps/);assert.match(p,/unless the scene explicitly calls for a wardrobe change/);});
+
+test("Cinema preserves four exact dialogue turns and permits up to eight; measured audio still gates duration",()=>{
+ const dialogue=[{speaker:1,text:"Amor, anoche soñé que me eras infiel."},{speaker:0,text:"¿Con quién?"},{speaker:1,text:"¡¿Y eso qué importa?!"},{speaker:0,text:"Para saber si coincidimos."}];
+ const s=validateCinema({...a,dialogue});assert.deepEqual(s.dialogue,dialogue);assert.equal(validateDirected({...a,dialogue,visualMode:"cinema"}).dialogue.length,4);
+ const seg=s.dialogue.map((d,i)=>({dialogue_input_index:i,voice_id:s.characters[d.speaker].voiceId,start_time_seconds:i*2,end_time_seconds:i*2+1.8}));
+ const p=cinemaRequest(s,["a","b"],"c",seg,8);for(const d of dialogue)assert.ok(p.prompt.includes(d.text));
+ assert.throws(()=>cinemaRequest(s,["a","b"],"c",seg,13));
+ assert.throws(()=>cinemaRequest(s,["a","b"],"c",seg.slice(0,3),8));
+ assert.equal(validateCinema({...a,dialogue:[...dialogue,...dialogue]}).dialogue.length,8);
+ assert.throws(()=>validateCinema({...a,dialogue:[...dialogue,...dialogue,dialogue[0]]}));
+ const tool=progressToolMetadata().find(t=>t.name==="vmv_render_cinema_pilot");assert.equal(tool.inputSchema.properties.dialogue.maxItems,8);
+});
