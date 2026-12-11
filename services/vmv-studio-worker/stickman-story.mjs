@@ -4,7 +4,7 @@ import {writeFile,stat} from "node:fs/promises";
 import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
-export const STORY_MARKER="VMV-SILENT-STORY-V1";
+export const STORY_MARKER="VMV-SILENT-STORY-V1:";
 const BG=["bedroom","table","shop","path","cemetery","sunset"];
 const POSE=["stand","sit","walk","kneel","offer","lean","count"];
 const MOOD=["sad","neutral","kind","tender"];
