@@ -12,14 +12,14 @@ export function draftTime(s,now=Date.now()){
 }
 const publicDraft=v=>({videoId:v.id,title:v.topic,duration:v.metadata?.duration??null,...draft(v)});
 export function createDraftQueue({db,page=()=>facebookConfig().page,now=Date.now}){
- const publications=()=>db("publications?page_id=eq."+encodeURIComponent(page())+"&select=id,video_id,state,scheduled_at,videos(topic)&order=scheduled_at.asc&limit=1001");
- const eligible=()=>db("videos?status=eq.ready&metadata->>source=eq.chatgpt&select=id,topic,created_at,metadata,media_path&order=created_at.asc&limit=1001");
+ const publications=()=>db("publications?page_id=eq."+encodeURIComponent(page())+"&select=id,video_id,state,scheduled_at,videos(topic)&order=scheduled_at.asc&limit=1000");
+ const eligible=()=>db("videos?status=eq.ready&metadata->>source=eq.chatgpt&select=id,topic,created_at,metadata,media_path&order=created_at.asc&limit=1000");
  function validateCoverage(rows,limit){if(!Array.isArray(rows)||rows.length>=limit)throw Error("La cola supera el límite de consulta segura.");}
  function existing(rows,id){return rows.some(x=>x.video_id===id);}
  return async function manage(action,args={}){
-  const pubs=await publications();validateCoverage(pubs,1001);
+  const pubs=await publications();validateCoverage(pubs,1000);
   if(action==="list"){
-   const rows=await eligible();validateCoverage(rows,1001);
+   const rows=await eligible();validateCoverage(rows,1000);
    const candidates=sortDrafts(rows.filter(v=>v.media_path===v.id+".mp4"&&!existing(pubs,v.id)));
    const active=candidates.filter(v=>!draft(v).excluded).map(publicDraft);
    return {drafts:active.slice(0,100),excluded:candidates.filter(v=>draft(v).excluded).map(publicDraft).slice(0,100),publications:pubs.filter(p=>p.scheduled_at&&Date.parse(p.scheduled_at)>now()).map(p=>({videoId:p.video_id,title:p.videos?.topic||null,state:p.state,scheduledAt:p.scheduled_at})).slice(0,100),truncated:active.length>100||pubs.length>100,timezone:TZ,scope:"VMV draft and recorded publications; not a live Meta calendar",scheduled:false};
@@ -30,7 +30,7 @@ export function createDraftQueue({db,page=()=>facebookConfig().page,now=Date.now
   const v=rows[0];if(rows.length!==1||v.media_path!==id+".mp4")throw Error("Video no disponible: debe estar listo y aprobado para GPT Plan.");
   const old=draft(v),next={...old};
   if(action==="add")next.excluded=false;
-  if(action==="prioritize"){next.excluded=false;next.priorityAt=Math.max(now(),old.priorityAt);next.requestedAt=null;}
+  if(action==="prioritize"){const all=await eligible();validateCoverage(all,1000);const others=all.filter(x=>x.id!==id&&!draft(x).excluded&&!existing(pubs,x.id));const highest=Math.max(0,...others.map(x=>draft(x).priorityAt));next.excluded=false;next.priorityAt=old.priorityAt>highest?old.priorityAt:Math.max(now(),highest+1);next.requestedAt=null;}
   if(action==="remove"){next.excluded=true;next.priorityAt=0;next.requestedAt=null;}
   if(action==="propose"){next.excluded=false;next.requestedAt=draftTime(args.when,now());}
   if(JSON.stringify(old)!==JSON.stringify(next)){
