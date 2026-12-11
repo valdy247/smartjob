@@ -5,6 +5,6 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 COPY *.mjs ./
-RUN node build-progress-widget.mjs && node --check viral.mjs && node --check chatgpt-mcp.mjs && node --test directed-render.test.mjs stickman-vector.test.mjs progress-widget.test.mjs gpt-plan-draft.test.mjs facebook-insights.test.mjs seedance-directed.test.mjs
+RUN node build-progress-widget.mjs && node --check viral.mjs && node --check chatgpt-mcp.mjs && node --test directed-render.test.mjs stickman-vector.test.mjs progress-widget.test.mjs gpt-plan-draft.test.mjs facebook-insights.test.mjs seedance-directed.test.mjs cinema-pilot.test.mjs
 ENV NODE_ENV=production
 CMD ["node", "worker.mjs"]
