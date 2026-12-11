@@ -138,6 +138,9 @@ export function frameSVG(scene,t,seconds){
 }
 export async function renderVectorClip(scene,seconds,file){
  const spec=validateVectorScene(scene);
+ return renderSVGClip(t=>frameSVG(spec,t,seconds),seconds,file);
+}
+export async function renderSVGClip(frame,seconds,file){
  if(!Number.isFinite(seconds)||seconds<.25||seconds>150)throw Error("Invalid clip duration");
  const frames=Math.max(1,Math.round(seconds*FPS));
  const proc=spawn("ffmpeg",["-y","-loglevel","error","-threads","1","-f","rawvideo","-pixel_format","rgb24","-video_size","720x1280","-framerate",String(FPS),"-i","pipe:0","-an","-c:v","libx264","-threads","1","-preset","ultrafast","-crf","20","-pix_fmt","yuv420p","-movflags","+faststart",file],{stdio:["pipe","ignore","pipe"]});
@@ -149,7 +152,7 @@ export async function renderVectorClip(scene,seconds,file){
  try{
   for(let i=0;i<frames;i++){
    if(inputError||proc.exitCode!==null||proc.signalCode!==null)throw Error("Vector encoder terminated");
-   const bytes=await sharp(Buffer.from(frameSVG(spec,i/FPS,seconds))).removeAlpha().raw().toBuffer();
+   const bytes=await sharp(Buffer.from(frame(i/FPS))).removeAlpha().raw().toBuffer();
    if(bytes.length!==WIDTH*HEIGHT*3)throw Error("Invalid frame buffer");
    if(!proc.stdin.write(bytes))await Promise.race([once(proc.stdin,"drain"),completion.then(()=>{throw Error("Encoder closed");})]);
   }

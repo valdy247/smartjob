@@ -7,6 +7,7 @@ import path from "node:path";
 import {seedancePlan,animateSeedance,seedanceClipFilter,SEEDANCE_MODEL} from "./seedance-directed.mjs";
 import {validateCinema,renderCinemaPilot} from "./cinema-pilot.mjs";
 import {speechTimeline} from "./speech-timeline.mjs";
+import {STORY_MARKER,validateSilentStory,renderSilentStory} from "./stickman-story.mjs";
 import {validateVectorScene,renderVectorClip,FPS} from "./stickman-vector.mjs";
 
 export const BRIAN_C="Czw3Dn181ypdrCOnPfif";
@@ -16,6 +17,7 @@ const moves=["push","pull","pan-left","pan-right","still"];
 function field(v,min,max){return typeof v==="string"&&v.trim().length>=min&&v.trim().length<=max&&!/[\u0000-\u001f\u007f{}\\]/u.test(v);}
 export function validateDirected(a){
  if(a?.visualMode==="cinema")return validateCinema(a);
+ if(a?.storyBible===STORY_MARKER){if(!directedId(a.requestId))throw Error("UUID inválido.");return validateSilentStory(a);}
  if(!a||!directedId(a.requestId)||!field(a.title,3,160)||!Array.isArray(a.scenes)||a.scenes.length<3||a.scenes.length>15)throw Error("Solicitud dirigida inválida: título, UUID y 3–15 escenas.");
  // Backwards-compatible explicit vector scene transport for older MCP clients.
  const prefix="VMV-STICKMAN-V1:";
@@ -87,6 +89,7 @@ export function motionFilter(motion,seconds,fps=24){
 }
 export async function renderDirectedMedia(spec,dir,deps){
  if(spec.visualMode==="cinema")return renderCinemaPilot(spec,dir,deps);
+ if(spec.silent===true)return renderSilentStory(spec,dir,deps);
  const {paidFetch,fluxImage,command,duration,progress,reserveCall,checkpoints}=deps;
  const puzzleVoice=Boolean(parsePuzzle(spec));
  const voiceSettings=puzzleVoice?{stability:0.28,similarity_boost:0.78,style:0.65,use_speaker_boost:true,speed:1.04}:null;
