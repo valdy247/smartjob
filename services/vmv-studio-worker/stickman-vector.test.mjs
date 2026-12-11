@@ -1,0 +1,36 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import path from "node:path";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {validateVectorScene,frameSVG,humanPose,antPose,renderVectorClip,DEMO} from "./stickman-vector.mjs";
+import {validateDirected} from "./directed-render.mjs";
+const exec=promisify(execFile);
+test("Stickman limbs and ant legs change independently, with fixed camera and fixed positions",()=>{
+ assert.notDeepEqual(humanPose(0,"walk").legs,humanPose(.15,"walk").legs);
+ assert.notDeepEqual(humanPose(0,"wave").arms,humanPose(.13,"wave").arms);
+ assert.notDeepEqual(antPose(0),antPose(.13));
+ const scene=validateVectorScene({background:"plain",actors:[{kind:"human",action:"wave",x:360,y:820}]});
+ assert.notEqual(frameSVG(scene,0,2),frameSVG(scene,.15,2));
+ assert.match(frameSVG(scene,0,2),/translate\(360 820\)/);
+ assert.match(frameSVG(scene,.15,2),/translate\(360 820\)/);
+});
+test("Explicit Stickman mode accepts vector scenes without image prompts, rejects unknown objects",()=>{
+ const base={requestId:"a4a44c70-64d2-45c7-9f40-610f61bd4748",title:"Prueba Stickman",visualMode:"stickman",scenes:Array.from({length:3},()=>({narration:"Un personaje camina y mueve los brazos.",vector:DEMO}))};
+ assert.equal(validateDirected(base).visualMode,"stickman");
+ assert.throws(()=>validateDirected({...base,scenes:base.scenes.map(s=>({...s,vector:{background:"city",actors:[{kind:"svg-injection",x:0,y:0}]}}))}));
+});
+test("Real fixed-camera vector render produces moving 720x1280 H.264 frames at 30 fps",async()=>{
+ const dir=await mkdtemp(path.join(tmpdir(),"vmv-vector-test-"));
+ try{
+  const output=path.join(dir,"demo.mp4");
+  const info=await renderVectorClip({background:"plain",actors:[{kind:"human",action:"wave",x:360,y:800},{kind:"ant",action:"walk",x:360,y:930}]},1,output);
+  assert.equal(info.frames,30);
+  const v=JSON.parse((await exec("ffprobe",["-v","error","-show_streams","-of","json",output])).stdout).streams[0];
+  assert.equal(v.codec_name,"h264");assert.equal(v.width,720);assert.equal(v.height,1280);assert.equal(v.r_frame_rate,"30/1");
+  const hashes=(await exec("ffmpeg",["-v","error","-i",output,"-f","framemd5","-"])).stdout.split("\n").filter(l=>/^\d+,/.test(l)).map(l=>l.split(",").at(-1).trim());
+  assert.equal(hashes.length,30);assert.ok(new Set(hashes).size>15,"fixed camera should still show independently moving actors");
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
