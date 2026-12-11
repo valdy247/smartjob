@@ -11,9 +11,11 @@ import {promisify} from "node:util";
 const exec=promisify(execFile);
 const ROOT="https://smartjob-sfv5.onrender.com",RESOURCE=ROOT+"/mcp",SCOPE="vmv:library",CALLBACK="https://chatgpt.com/connector_platform_oauth_redirect";
 const DASH="https://vmv-viral.vercel.app",MAX=50*1024*1024;
-const PRODUCE="vmv:produce",ALL_SCOPES=SCOPE+" "+PRODUCE;
-export function requestedScope(raw){if(raw===undefined||raw==="")return ALL_SCOPES;if(typeof raw!=="string")return null;const parts=raw.trim().split(/\s+/);return parts.every(s=>[SCOPE,PRODUCE].includes(s))&&parts.includes(SCOPE)?(parts.includes(PRODUCE)?ALL_SCOPES:SCOPE):null;}
-export function canProduce(scope){return scope===ALL_SCOPES;}
+const PRODUCE="vmv:produce",DRAFT="vmv:queue-draft",ALL_SCOPES=SCOPE+" "+PRODUCE,SUPPORTED_SCOPES=[SCOPE,PRODUCE,DRAFT];
+export function requestedScope(raw){if(raw===undefined||raw==="")return ALL_SCOPES;if(typeof raw!=="string")return null;const parts=raw.trim().split(/\s+/);return parts.every(s=>SUPPORTED_SCOPES.includes(s))&&parts.includes(SCOPE)?SUPPORTED_SCOPES.filter(s=>parts.includes(s)).join(" "):null;}
+const validScope=s=>typeof s==="string"&&s.length>0&&requestedScope(s)===s;
+export function canProduce(scope){return validScope(scope)&&scope.split(" ").includes(PRODUCE);}
+export function canDraft(scope){return validScope(scope)&&scope.split(" ").includes(DRAFT);}
 const b64=b=>Buffer.from(b).toString("base64url");
 const random=()=>randomBytes(32).toString("base64url");
 const hash=s=>createHash("sha256").update(s).digest("base64url");
@@ -55,7 +57,7 @@ const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Re
 function reply(res,status,data,extra={}){res.writeHead(status,{...headers,"Content-Type":"application/json; charset=utf-8",...extra});res.end(JSON.stringify(data));}
 function empty(res,status,extra={}){res.writeHead(status,{...headers,...extra});res.end();}
 function html(res,status,body,extra={}){res.writeHead(status,{...headers,"Content-Type":"text/html; charset=utf-8","Referrer-Policy":"same-origin","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'","X-Frame-Options":"DENY",...extra});res.end(body);}
-function loginPage(id,message="",scope=SCOPE){return '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar VMV Viral</title><style>body{font:16px system-ui;background:#f6f3ff;color:#211d32;margin:0;padding:24px}main{max-width:440px;margin:8vh auto;background:white;border-radius:20px;padding:28px;border:1px solid #ded7ed}input,button{box-sizing:border-box;font:inherit;width:100%;padding:13px;margin-top:10px;border-radius:10px;border:1px solid #b5a9cb}button{background:#6d43ed;color:white;font-weight:bold}p{line-height:1.6}small{color:#675e79}</style><main><h1>VMV Viral</h1><p>Autoriza a ChatGPT a consultar tu biblioteca privada y guardar videos MP4. '+(canProduce(scope)?'También autorizas generar narraciones y videos con IA, con cargo al presupuesto existente, y marcar videos revisados para GPT Plan. ':'')+'No podrá publicar ni programar contenido en Facebook.</p><p><small>Usa el mismo token privado que utilizas en VMV Viral. No lo escribas en el chat.</small></p><form method="post" action="/oauth/authorize"><input type="hidden" name="transaction" value="'+id+'"><label>Token privado de VMV Viral<input type="password" name="owner_token" autocomplete="current-password" required maxlength="1024"></label><button>Autorizar conexión</button></form><p role="alert">'+message+'</p></main></html>';}
+function loginPage(id,message="",scope=SCOPE){return '<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Conectar VMV Viral</title><style>body{font:16px system-ui;background:#f6f3ff;color:#211d32;margin:0;padding:24px}main{max-width:440px;margin:8vh auto;background:white;border-radius:20px;padding:28px;border:1px solid #ded7ed}input,button{box-sizing:border-box;font:inherit;width:100%;padding:13px;margin-top:10px;border-radius:10px;border:1px solid #b5a9cb}button{background:#6d43ed;color:white;font-weight:bold}p{line-height:1.6}small{color:#675e79}</style><main><h1>VMV Viral</h1><p>Autoriza a ChatGPT a consultar tu biblioteca privada y guardar videos MP4. '+(canProduce(scope)?'También autorizas generar narraciones y videos con IA, con cargo al presupuesto existente, y marcar videos revisados para GPT Plan. ':'')+''+(canDraft(scope)?'También autorizas consultar y ordenar borradores de GPT Plan y proponer horarios, sin enviarlos a Meta. ':'')+'No podrá publicar ni programar contenido en Facebook.</p><p><small>Usa el mismo token privado que utilizas en VMV Viral. No lo escribas en el chat.</small></p><form method="post" action="/oauth/authorize"><input type="hidden" name="transaction" value="'+id+'"><label>Token privado de VMV Viral<input type="password" name="owner_token" autocomplete="current-password" required maxlength="1024"></label><button>Autorizar conexión</button></form><p role="alert">'+message+'</p></main></html>';}
 async function body(req,kind="json",max=64*1024){const chunks=[];let n=0;for await(const b of req){n+=b.length;if(n>max)throw Error("Request too large");chunks.push(b);}const s=Buffer.concat(chunks).toString("utf8");if(kind==="form")return Object.fromEntries(new URLSearchParams(s));return JSON.parse(s||"{}");}
 function oauthAudit(stage){console.info("[vmv-oauth] "+stage);}
 function oauthError(res,error,status=400){oauthAudit("error:"+error);return reply(res,status,{error});}
@@ -73,7 +75,7 @@ async function showCompletion(ctx,req,res,tx){
 }
 function unauthorized(res){return reply(res,401,{error:"invalid_token"},{"WWW-Authenticate":'Bearer resource_metadata="'+ROOT+'/.well-known/oauth-protected-resource/mcp", scope="'+SCOPE+'"'});}
 async function issue(ctx,res,cid,scope=SCOPE){
- if(![SCOPE,ALL_SCOPES].includes(scope))throw Error("Invalid scope");
+ if(!validScope(scope))throw Error("Invalid scope");
  const token=random(),rt=random();
  await ctx.db("mcp_oauth_sessions","POST",[
  {kind:"access",token_hash:hash(token),payload:{client:cid,scope,aud:RESOURCE},expires_at:iso(Date.now()+3600000)},
@@ -121,6 +123,19 @@ const pollTool=directedTool("vmv_poll_video_progress","Actualizar progreso del v
 pollTool._meta={...pollTool._meta,ui:{visibility:["app"]},"openai/visibility":"private","openai/widgetAccessible":true};
 tools.push(pollTool);
 export function progressToolMetadata(){return tools.filter(t=>["vmv_render_directed_video","vmv_get_video_status","vmv_poll_video_progress"].includes(t.name));}
+const draftSchemes=[{type:"oauth2",scopes:[SCOPE,DRAFT]}];
+const draftNames={vmv_list_plan_drafts:"list",vmv_add_plan_draft:"add",vmv_prioritize_plan_draft:"prioritize",vmv_propose_plan_time:"propose",vmv_remove_plan_draft:"remove"};
+for(const [name,title,description,action] of [
+ ["vmv_list_plan_drafts","Consultar cola de preparación","Consulta borradores elegibles y registros locales de publicación; no es el calendario en vivo de Meta.","list"],
+ ["vmv_add_plan_draft","Agregar video a preparación","Reincorpora un MP4 aprobado a la cola de borradores. No programa ni publica.","add"],
+ ["vmv_prioritize_plan_draft","Priorizar próximo borrador","Coloca un MP4 aprobado primero entre los borradores automáticos de GPT Plan; conserva publicaciones existentes. No programa ni publica.","prioritize"],
+ ["vmv_propose_plan_time","Proponer horario de borrador","Propone una fecha ISO con zona horaria para la vista previa de GPT Plan. No cambia publicaciones programadas.","propose"],
+ ["vmv_remove_plan_draft","Retirar borrador","Excluye un video de la preparación sin borrar el MP4 ni cancelar publicaciones.","remove"]
+]){
+ const properties=action==="list"?{}:{id:{type:"string",format:"uuid"},...(action==="propose"?{when:{type:"string",format:"date-time"}}:{})};
+ const required=Object.keys(properties);
+ tools.push({name,title,description,inputSchema:{type:"object",properties,required,additionalProperties:false},annotations:{readOnlyHint:action==="list",destructiveHint:false,openWorldHint:false,idempotentHint:action!=="prioritize"},securitySchemes:draftSchemes,_meta:{securitySchemes:draftSchemes}});
+}
 function result(data,isError=false){return {content:[{type:"text",text:JSON.stringify(data)}],structuredContent:data,...(isError?{isError:true}:{})};}
 function fileUrl(s){if(typeof s!=="string"||s.length>12000)throw Error("No se recibió un enlace temporal válido");let u;try{u=new URL(s);}catch{throw Error("No se recibió un enlace temporal válido");}const h=u.hostname.toLowerCase();if(u.protocol!=="https:"||u.port||u.username||u.password)throw Error("El enlace de archivo no cumple las condiciones HTTPS de seguridad");if(!(h==="oaiusercontent.com"||h.endsWith(".oaiusercontent.com")||(h==="oaisdmntprcentralus.blob.core.windows.net"&&Boolean(u.searchParams.get("sig"))&&Boolean(u.searchParams.get("se"))&&Boolean(u.searchParams.get("sp")?.includes("r")))||h==="files.openai.com"||h==="files.chatgpt.com"||h==="chatgpt.com"&&u.pathname.startsWith("/backend-api/estuary/content"))){console.info("[vmv-import] blocked_host="+h.slice(0,200));throw Error("El enlace de archivo no pertenece a un dominio de archivos autorizado de OpenAI (host: "+h.slice(0,160)+")");}return u;}
 let importing=false;
@@ -159,6 +174,7 @@ async function importVideo(a,ctx){
  }finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});importing=false;}
 }
 async function invoke(name,a,ctx,session){
+ if(Object.hasOwn(draftNames,name)){if(!canDraft(session?.scope))return result({error:"Autoriza el nuevo permiso de cola de preparación de VMV Viral."},true);try{return result(await ctx.manageDraft(draftNames[name],a));}catch(e){return result({error:String(e?.message||"No se pudo actualizar el borrador.").slice(0,240)},true);}}
  if(["vmv_render_directed_video","vmv_get_video_status","vmv_get_finished_video","vmv_approve_directed_video","vmv_poll_video_progress"].includes(name)){
   if(!canProduce(session?.scope))return result({error:"La conexión actual solo tiene acceso a la biblioteca. Reconecta VMV Viral y autoriza el permiso de producción."},true);
   if(name==="vmv_render_directed_video")return result(await ctx.enqueueDirected(a));
@@ -166,7 +182,7 @@ async function invoke(name,a,ctx,session){
   if(name==="vmv_get_finished_video"||name==="vmv_poll_video_progress")return result(await ctx.getDirectedVideo(a.id,true));
   return result(await ctx.approveDirected(a.id,a.confirmed));
  }
- if(name==="vmv_connection_status"){await ctx.db("settings?select=id&limit=1");return result({connected:true,service:"VMV Viral",library:DASH+"/",permissions:["consultar biblioteca","guardar MP4",...(canProduce(session?.scope)?["producir videos","aprobar videos revisados"]:[])],productionAuthorized:canProduce(session?.scope),facebookPublishing:false,maxFileBytes:MAX});}
+ if(name==="vmv_connection_status"){await ctx.db("settings?select=id&limit=1");return result({connected:true,service:"VMV Viral",library:DASH+"/",permissions:["consultar biblioteca","guardar MP4",...(canProduce(session?.scope)?["producir videos","aprobar videos revisados"]:[])],productionAuthorized:canProduce(session?.scope),draftQueueAuthorized:canDraft(session?.scope),facebookPublishing:false,maxFileBytes:MAX});}
  if(name==="vmv_list_videos"){const n=a?.limit===undefined?20:a.limit;if(!Number.isInteger(n)||n<1||n>30)throw Error("El límite debe estar entre 1 y 30");const rows=await ctx.db("videos?status=eq.ready&select=id,topic,created_at,metadata&order=created_at.desc&limit="+n);return result({videos:rows.map(v=>({id:v.id,title:v.topic,created_at:v.created_at,source:v.metadata?.source||"generator",duration:v.metadata?.duration??null,category:v.metadata?.category??null})),library:DASH+"/"});}
  if(name==="vmv_import_video")return result(await importVideo(a,ctx));
  if(name==="vmv_import_download")return result(await importVideo({...a,file:{download_url:a.download_url,file_id:a.file_id,file_name:a.file_name,mime_type:a.mime_type}},ctx));
@@ -178,8 +194,8 @@ export function createMcpBridge(ctx){
   if(!["/mcp","/oauth/register","/oauth/authorize","/oauth/token","/.well-known/oauth-authorization-server","/.well-known/oauth-protected-resource","/.well-known/oauth-protected-resource/mcp"].includes(p))return false;
   try{
    key();clean();
-   if(p.startsWith("/.well-known/oauth-protected-resource")&&req.method==="GET"){reply(res,200,{resource:RESOURCE,authorization_servers:[ROOT],scopes_supported:[SCOPE,PRODUCE],bearer_methods_supported:["header"],resource_name:"VMV Viral"});return true;}
-   if(p==="/.well-known/oauth-authorization-server"&&req.method==="GET"){reply(res,200,{issuer:ROOT,authorization_endpoint:ROOT+"/oauth/authorize",token_endpoint:ROOT+"/oauth/token",registration_endpoint:ROOT+"/oauth/register",response_types_supported:["code"],grant_types_supported:["authorization_code","refresh_token"],token_endpoint_auth_methods_supported:["none","client_secret_post","client_secret_basic"],code_challenge_methods_supported:["S256"],authorization_response_iss_parameter_supported:true,scopes_supported:[SCOPE,PRODUCE]});return true;}
+   if(p.startsWith("/.well-known/oauth-protected-resource")&&req.method==="GET"){reply(res,200,{resource:RESOURCE,authorization_servers:[ROOT],scopes_supported:SUPPORTED_SCOPES,bearer_methods_supported:["header"],resource_name:"VMV Viral"});return true;}
+   if(p==="/.well-known/oauth-authorization-server"&&req.method==="GET"){reply(res,200,{issuer:ROOT,authorization_endpoint:ROOT+"/oauth/authorize",token_endpoint:ROOT+"/oauth/token",registration_endpoint:ROOT+"/oauth/register",response_types_supported:["code"],grant_types_supported:["authorization_code","refresh_token"],token_endpoint_auth_methods_supported:["none","client_secret_post","client_secret_basic"],code_challenge_methods_supported:["S256"],authorization_response_iss_parameter_supported:true,scopes_supported:SUPPORTED_SCOPES});return true;}
    if(p==="/oauth/register"&&req.method==="POST"){
     if(!limit(req,"register",12)){oauthError(res,"temporarily_unavailable",429);return true;}
     const d=await body(req);const redirects=d.redirect_uris,method=d.token_endpoint_auth_method||"none",scope=requestedScope(d.scope);if(!scope){oauthError(res,"invalid_scope");return true;}
@@ -235,13 +251,13 @@ export function createMcpBridge(ctx){
    if(p!=="/mcp"){empty(res,405,{Allow:"GET, POST"});return true;}
    if(req.headers.origin&&!["https://chatgpt.com",ROOT].includes(req.headers.origin)){reply(res,403,{error:"Origin not allowed"});return true;}
    const bearer=String(req.headers.authorization||"").match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1],session=await readSession(ctx,"access",bearer);
-   if(!session||session.aud!==RESOURCE||![SCOPE,ALL_SCOPES].includes(session.scope)){unauthorized(res);return true;}
+   if(!session||session.aud!==RESOURCE||!validScope(session.scope)){unauthorized(res);return true;}
    if(req.method!=="POST"){empty(res,405,{Allow:"POST"});return true;}
    const d=await body(req),id=d.id;
    if(d.jsonrpc!=="2.0"||typeof d.method!=="string"||Array.isArray(d)){reply(res,400,{jsonrpc:"2.0",id:null,error:{code:-32600,message:"Invalid Request"}});return true;}
    if(id===undefined){empty(res,202);return true;}
    let out;
-   if(d.method==="initialize"){oauthAudit("mcp_initialized");const supported=["2025-03-26","2025-06-18","2025-11-25"];out={protocolVersion:supported.includes(d.params?.protocolVersion)?d.params.protocolVersion:"2025-11-25",capabilities:{tools:{listChanged:false},resources:{listChanged:false}},serverInfo:{name:"vmv-viral",version:"1.5.0"},instructions:"Private VMV Viral library and directed video production with separate owner authorization. Never schedules or publishes to Facebook. Only approve a finished video for GPT Plan after explicit user approval."};}
+   if(d.method==="initialize"){oauthAudit("mcp_initialized");const supported=["2025-03-26","2025-06-18","2025-11-25"];out={protocolVersion:supported.includes(d.params?.protocolVersion)?d.params.protocolVersion:"2025-11-25",capabilities:{tools:{listChanged:false},resources:{listChanged:false}},serverInfo:{name:"vmv-viral",version:"1.6.0"},instructions:"Private VMV Viral library and directed video production with separate owner authorization. Never schedules or publishes to Facebook. Only approve a finished video for GPT Plan after explicit user approval. Draft queue tools only prepare an uncommitted plan; no real scheduling, publishing or cancellation."};}
    else if(d.method==="ping")out={};
    else if(d.method==="tools/list")out={tools};
    else if(d.method==="resources/list")out={resources:[{uri:IMPORT_URI,name:"Importar video",mimeType:"text/html;profile=mcp-app"},{uri:PROGRESS_URI,name:"Producción en vivo",mimeType:"text/html;profile=mcp-app"}]};
