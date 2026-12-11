@@ -3,6 +3,7 @@ import {readFacebookInsights} from "./facebook-insights.mjs";
 import {handleFacebookStudio} from "./facebook-studio.mjs";
 import {createMcpBridge} from "./chatgpt-mcp.mjs";
 import {validateDirected,fingerprintDirected,renderDirectedMedia,directedId} from "./directed-render.mjs";
+import {createDirectedCheckpoints} from "./directed-checkpoints.mjs";
 import {createGPTPlanHandler} from "./gpt-plan.mjs";
 import {createDraftQueue} from "./gpt-plan-draft.mjs";
 import sharp from "sharp";
@@ -238,7 +239,7 @@ async function runDirected(job,spec){
  try{
   dir=await mkdtemp(path.join(tmpdir(),"vmv-directed-"));
   job.state="working";job.step="Preparando producción dirigida";await persist(job,"working");
-  const script={hook:spec.scenes[0].speech,closing:spec.scenes.at(-1).speech,questions:[],videoFormat:"directed",socialTitle:spec.title,socialCaption:spec.caption,storyboard:spec.scenes,...(spec.visualMode==="cinema"?{characters:spec.characters,dialogue:spec.dialogue,scenePrompt:spec.scenePrompt}:{})};
+  const script={hook:spec.scenes[0].speech,closing:spec.scenes.at(-1).speech,questions:[],videoFormat:"directed",socialTitle:spec.title,socialCaption:spec.caption,storyboard:spec.scenes,...(spec.visualMode==="seedance"?{storyBible:spec.storyBible}:{}),...(spec.visualMode==="cinema"?{characters:spec.characters,dialogue:spec.dialogue,scenePrompt:spec.scenePrompt}:{})};
   await db("videos?id=eq."+job.id,"PATCH",{script,status:"rendering"});
   let reusableCinemaRefs;
   if(spec.visualMode==="cinema"){
@@ -246,7 +247,7 @@ async function runDirected(job,spec){
    const match=prior.find(v=>directedId(v.id)&&v.id!==job.id&&v.script?.characters?.length===2&&spec.characters.every((ch,i)=>["name","description","voice","voiceId"].every(k=>ch[k]===v.script.characters[i]?.[k])));
    if(match)reusableCinemaRefs=[match.id+"/character-0.jpg",match.id+"/character-1.jpg"];
   }
-  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,reserveCall,jobId:job.id,reusableCinemaRefs,progress:step=>{job.step=step;}});
+  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,reserveCall,jobId:job.id,reusableCinemaRefs,checkpoints:createDirectedCheckpoints({base:()=>process.env.VMV_SUPABASE_URL,headers:dbHeaders}),progress:step=>{job.step=step;}});
   job.cinemaReview=media.review;job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
   job.step="Almacenando MP4 para revisión";
   await storeVideo(job,media.video);
@@ -255,7 +256,8 @@ async function runDirected(job,spec){
  }catch(e){
   job.state="failed";job.step=safeErr(e);job.finished=Date.now();
   await persist(job,"failed").catch(()=>{});await db("videos?id=eq."+job.id,"PATCH",{status:"failed"}).catch(()=>{});
-  if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});
+  if(dir&&e?.code!=="VMV_CHECKPOINT_WRITE")await rm(dir,{recursive:true,force:true}).catch(()=>{});
+  if(dir&&e?.code==="VMV_CHECKPOINT_WRITE")console.error("[vmv-directed] unsaved assets retained in",dir);
   console.error("[vmv-directed]",job.id,job.step);
  }finally{rendering=false;}
 }

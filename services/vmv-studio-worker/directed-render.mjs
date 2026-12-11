@@ -1,8 +1,9 @@
-import {writeFile,stat} from "node:fs/promises";
+import {writeFile,readFile,stat} from "node:fs/promises";
+import {checkpointKey} from "./directed-checkpoints.mjs";
 import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
-import {seedancePlan,animateSeedance,seedanceClipFilter} from "./seedance-directed.mjs";
+import {seedancePlan,animateSeedance,seedanceClipFilter,SEEDANCE_MODEL} from "./seedance-directed.mjs";
 import {validateCinema,renderCinemaPilot} from "./cinema-pilot.mjs";
 import {speechTimeline} from "./speech-timeline.mjs";
 import {validateVectorScene,renderVectorClip,FPS} from "./stickman-vector.mjs";
@@ -84,17 +85,26 @@ export function motionFilter(motion,seconds,fps=24){
 }
 export async function renderDirectedMedia(spec,dir,deps){
  if(spec.visualMode==="cinema")return renderCinemaPilot(spec,dir,deps);
- const {paidFetch,fluxImage,command,duration,progress,reserveCall}=deps;
- progress("Generando narración Brian C con marcas temporales");
- const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:spec.narration,model_id:"eleven_multilingual_v2",language_code:"es"}),signal:AbortSignal.timeout(120000)});
- if(!r.ok)throw Error("ElevenLabs: narración no disponible ("+r.status+").");
- const d=await r.json(),audio=path.join(dir,"voice.mp3");
+ const {paidFetch,fluxImage,command,duration,progress,reserveCall,checkpoints}=deps;
+ const voiceKey=checkpointKey("voice",[BRIAN_C,"eleven_multilingual_v2","es","mp3_44100_128",spec.narration]);
+ progress("Buscando narración guardada");
+ const savedVoice=checkpoints?await checkpoints.load(voiceKey):null;
+ let d;
+ if(savedVoice){d=JSON.parse(savedVoice.toString("utf8"));progress("Reutilizando narración Brian C");}
+ else{
+  progress("Generando narración Brian C con marcas temporales");
+  const r=await paidFetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:spec.narration,model_id:"eleven_multilingual_v2",language_code:"es"}),signal:AbortSignal.timeout(120000)});
+  if(!r.ok)throw Error("ElevenLabs: narración no disponible ("+r.status+").");
+  d=await r.json();
+ }
+ const audio=path.join(dir,"voice.mp3");
  if(typeof d.audio_base64!=="string"||d.audio_base64.length>8_000_000)throw Error("Audio inválido.");
  const bytes=Buffer.from(d.audio_base64,"base64");if(bytes.length<1000)throw Error("Audio incompleto.");
  await writeFile(audio,bytes);
  const total=await duration(audio);if(!Number.isFinite(total)||total<5||total>150)throw Error("Duración de narración fuera del límite.");
  const words=wordsFromAlignment(d.alignment,spec.narration,total);
  const timeline=speechTimeline(spec.scenes,total,d.alignment);
+ if(checkpoints&&!savedVoice){progress("Guardando narración y sincronización");const snapshot=Buffer.from(JSON.stringify({audio_base64:d.audio_base64,alignment:d.alignment}));await writeFile(path.join(dir,"voice-checkpoint.json"),snapshot);await checkpoints.save(voiceKey,snapshot,"application/json");}
  const vector=spec.visualMode==="stickman",seedance=spec.visualMode==="seedance",fps=vector?FPS:24,clips=[];
  const plan=seedance?seedancePlan(timeline.segments,total):null;
  for(let i=0;i<spec.scenes.length;i++){
@@ -103,8 +113,11 @@ export async function renderDirectedMedia(spec,dir,deps){
   const image=path.join(dir,"scene-"+i+".jpg"),clip=path.join(dir,"clip-"+i+".mp4");
   const start=Math.round(seg.start*fps),end=Math.round(seg.end*fps),frames=Math.max(2,end-start);
   if(vector){await renderVectorClip(scene.vector,frames/fps,clip);clips.push(clip);continue;}
-  if(seedance){const raw=path.join(dir,"seedance-"+i+".mp4"),entry=plan[i];await animateSeedance({scene,bible:spec.storyBible,seconds:entry.seconds,file:raw,reserveCall});const actual=await duration(raw);await command("ffmpeg",["-y","-i",raw,"-vf",seedanceClipFilter(entry.frames,actual),"-frames:v",String(entry.frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20",clip],120000);const normalized=await duration(clip);if(Math.abs(normalized-entry.frames/24)>.15)throw Error("Duración de clip Seedance incorrecta.");clips.push(clip);continue;}
-  await writeFile(image,await fluxImage("Vertical 9:16 cinematic editorial illustration, coherent with the storyboard, no words, captions, logos or watermark. Keep lower fifth uncluttered for captions. "+scene.imagePrompt,720,1280));
+  if(seedance){const raw=path.join(dir,"seedance-"+i+".mp4"),entry=plan[i];const key=checkpointKey("seedance",[SEEDANCE_MODEL,"9:16","1280x720",spec.storyBible,scene.imagePrompt,entry.seconds]);const saved=checkpoints?await checkpoints.load(key):null;if(saved){progress("Reutilizando escena "+(i+1)+"/"+spec.scenes.length);await writeFile(raw,saved);}else{await animateSeedance({scene,bible:spec.storyBible,seconds:entry.seconds,file:raw,reserveCall});}const actual=await duration(raw);const filter=seedanceClipFilter(entry.frames,actual);if(checkpoints&&!saved){progress("Guardando escena "+(i+1)+"/"+spec.scenes.length);await checkpoints.save(key,await readFile(raw),"video/mp4");}await command("ffmpeg",["-y","-i",raw,"-vf",filter,"-frames:v",String(entry.frames),"-an","-c:v","libx264","-preset","veryfast","-crf","20",clip],120000);const normalized=await duration(clip);if(Math.abs(normalized-entry.frames/24)>.15)throw Error("Duración de clip Seedance incorrecta.");clips.push(clip);continue;}
+  const prompt="Vertical 9:16 cinematic editorial illustration, coherent with the storyboard, no words, captions, logos or watermark. Keep lower fifth uncluttered for captions. "+scene.imagePrompt;
+  const key=checkpointKey("image",[prompt,720,1280]);const saved=checkpoints?await checkpoints.load(key):null;
+  const imageBytes=saved||await fluxImage(prompt,720,1280);await writeFile(image,imageBytes);
+  if(checkpoints&&!saved)await checkpoints.save(key,imageBytes,"image/jpeg");
   const filter=motionFilter(scene.motion,frames/fps,fps);
   await command("ffmpeg",["-y","-i",image,"-vf",filter.vf,"-frames:v",String(frames),"-an","-c:v","libx264","-preset","ultrafast","-crf","20",clip],120000);
   clips.push(clip);
