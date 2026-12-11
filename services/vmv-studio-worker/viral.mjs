@@ -1,5 +1,6 @@
 import {handleFacebookStudio} from "./facebook-studio.mjs";
 import {createMcpBridge} from "./chatgpt-mcp.mjs";
+import {validateDirected,fingerprintDirected,renderDirectedMedia,directedId} from "./directed-render.mjs";
 import {createGPTPlanHandler} from "./gpt-plan.mjs";
 import sharp from "sharp";
 import {createServer as unused} from "node:http";
@@ -17,7 +18,7 @@ async function paidFetch(url,opts){const research=url.endsWith("/responses"),voi
 const jobs=new Map();
 function dbHeaders(){const k=process.env.VMV_SUPABASE_SECRET_KEY;if(!k||process.env.VMV_SUPABASE_URL!=="https://sxwxxnkjvtrscslcpudy.supabase.co")throw Error("VMV database not configured");return {apikey:k,...(k.startsWith("eyJ")?{Authorization:"Bearer "+k}:{})};}
 async function db(table,method="GET",data){const r=await fetch(process.env.VMV_SUPABASE_URL+"/rest/v1/"+table,{method,headers:{...dbHeaders(),"Accept-Profile":"vmv_viral","Content-Profile":"vmv_viral","Content-Type":"application/json",Prefer:"return=representation"},body:data===undefined?undefined:JSON.stringify(data),signal:AbortSignal.timeout(15000)});if(!r.ok){const e=await r.json().catch(()=>({}));const known=["Monthly budget unavailable","Emergency stop","Job already active"];throw Error(known.includes(e.message)?e.message:"VMV database "+r.status);}const raw=await r.text();if(!raw.trim()){if(table==="rpc/record_estimated_call")return null;throw Error("Respuesta vacía de Supabase: "+table.split("?")[0]);}try{return JSON.parse(raw);}catch{throw Error("Respuesta inválida de Supabase: "+table.split("?")[0]);}}
-async function persist(job,state){await db("jobs?id=eq."+job.id,"PATCH",{state,data:{step:job.step,voiceId:job.voiceId,audience:job.audience,downloadKey:job.downloadKey,duration:job.duration,questions:job.questions,socialCaption:job.socialCaption,title:job.title,coverData:job.coverData,events:job.events}});}
+async function persist(job,state){await db("jobs?id=eq."+job.id,"PATCH",{state,data:{step:job.step,voiceId:job.voiceId,audience:job.audience,downloadKey:job.downloadKey,duration:job.duration,questions:job.questions,socialCaption:job.socialCaption,title:job.title,coverData:job.coverData,events:job.events,directed:job.directed,inputHash:job.inputHash}});}
 async function storeVideo(job,file){const size=(await stat(file)).size;const stream=createReadStream(file);try{const r=await fetch(process.env.VMV_SUPABASE_URL+"/storage/v1/object/vmv-viral-media/"+job.id+".mp4",{method:"POST",headers:{...dbHeaders(),"Content-Type":"video/mp4","Content-Length":String(size)},body:stream,duplex:"half",signal:AbortSignal.timeout(120000)});if(!r.ok)throw Error("VMV storage "+r.status);}finally{stream.destroy();}}
 function videoFilename(topic){const slug=String(topic||"curiosidades variadas").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,90).replace(/-+$/,"");return "VMV-Viral-"+(slug||"curiosidades")+".mp4";}
 async function savedJob(id){if(!/^[0-9a-f-]{36}$/.test(id||""))return null;const rows=await db("jobs?id=eq."+id+"&select=id,state,data");const j=rows[0];if(!j)return null;const videos=await db("videos?id=eq."+id+"&select=topic");return {id:j.id,state:j.state,...j.data,topic:videos[0]?.topic};}
@@ -214,7 +215,70 @@ job.step="Renderizando MP4";await command("ffmpeg",["-y","-safe","0","-f","conca
 }await renderFinal();let review;for(let attempt=0;attempt<2;attempt++){job.step="Auditor técnico: comprobando decodificación del MP4";await command("ffmpeg",["-v","error","-xerror","-i",video,"-f","null","-"],120000);job.step="Auditor independiente: analizando fotogramas y narración real";review=await auditRenderedVideo(video,dir,script,speeches,quiz,seconds);await db("editorial_reviews","POST",{video_id:job.id,verdict:review.approved?"approve":"revise",details:review});recordDraft(job,"Auditor audiovisual: "+review.score+"/100",script,[...review.blockers,...review.issues,...review.recommendations]);if(review.approved)break;if(attempt===1)break;const fixes=review.repairs||[];if(!fixes.length)break;job.step="Productor: corrigiendo composición de escenas sin regenerar voz";for(const fix of fixes){const part=speeches[fix.sample];if(!part)continue;for(const scene of sceneFrames.filter(x=>x.type===part.type&&x.i===part.i)){for(let k=0;k<scene.count;k++){const f=images[scene.first+k].file;await writeFile(f,await repairLayout(scene,format,k/10));}}}await renderFinal();}if(!review?.approved)throw Error("Auditor audiovisual: requiere revisión ("+review?.score+"/100)");const stat=await import("node:fs/promises").then(x=>x.stat(video));if(stat.size<25000)throw Error("MP4 unusually small");job.video=video;job.bytes=stat.size;job.duration=Math.round(seconds);job.questions=questions.map(x=>x.question);job.step="Almacenando MP4 en biblioteca privada";await storeVideo(job,video);await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{duration:job.duration,bytes:job.bytes,audience:job.audience,voiceId:job.voiceId}});job.step="Video listo";await persist(job,"ready");job.state="ready";job.finished=Date.now();
 }catch(e){job.state="failed";job.step=safeErr(e);job.finished=Date.now();await persist(job,"failed").catch(()=>{});await db("videos?id=eq."+job.id,"PATCH",{status:"failed"}).catch(()=>{});if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});console.error("[vmv-viral]",job.id,job.step);}finally{rendering=false;}}
 function prune(){for(const [id,job] of jobs){if(job.finished&&Date.now()-job.finished>3600000){jobs.delete(id);if(job.video)rm(path.dirname(job.video),{recursive:true,force:true}).catch(()=>{});}}}
-const handleChatGPTBridge=createMcpBridge({db,dbHeaders,storeVideo});
+// Directed mode shares the existing queue, budget RPCs, provider functions and storage.
+// It is not eligible for GPT Plan until explicitly approved after review.
+const DIRECTED_ROOT="https://smartjob-sfv5.onrender.com";
+function directedState(job){return {id:job.id,state:job.state,step:job.step,duration:job.duration??null,title:job.title||job.topic||null};}
+async function getDirectedVideo(id,withFile=false){
+ if(!directedId(id))throw Error("Identificador de video inválido.");
+ const job=jobs.get(id)||await savedJob(id);
+ if(!job?.directed)throw Error("Video dirigido no encontrado.");
+ const state=directedState(job);
+ if(withFile&&job.state==="ready"){
+  if(typeof job.downloadKey!=="string")throw Error("Archivo no disponible.");
+  return {...state,videoUrl:DIRECTED_ROOT+"/viral/jobs/"+job.id+"/video?key="+encodeURIComponent(job.downloadKey),library:"https://vmv-viral.vercel.app/",published:false};
+ }
+ return state;
+}
+async function runDirected(job,spec){
+ let dir;
+ try{
+  dir=await mkdtemp(path.join(tmpdir(),"vmv-directed-"));
+  job.state="working";job.step="Preparando producción dirigida";await persist(job,"working");
+  const script={hook:spec.scenes[0].speech,closing:spec.scenes.at(-1).speech,questions:[],videoFormat:"directed",socialTitle:spec.title,socialCaption:spec.caption,storyboard:spec.scenes};
+  await db("videos?id=eq."+job.id,"PATCH",{script,status:"rendering"});
+  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,progress:step=>{job.step=step;}});
+  job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
+  job.step="Almacenando MP4 para revisión";
+  await storeVideo(job,media.video);
+  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:"Producción dirigida",duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false}});
+  job.step="Video listo para revisión";await persist(job,"ready");job.state="ready";job.finished=Date.now();
+ }catch(e){
+  job.state="failed";job.step=safeErr(e);job.finished=Date.now();
+  await persist(job,"failed").catch(()=>{});await db("videos?id=eq."+job.id,"PATCH",{status:"failed"}).catch(()=>{});
+  if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});
+  console.error("[vmv-directed]",job.id,job.step);
+ }finally{rendering=false;}
+}
+async function enqueueDirected(args){
+ const spec=validateDirected(args),inputHash=fingerprintDirected(spec);
+ const old=await db("jobs?idempotency_key=eq."+encodeURIComponent(spec.requestId)+"&select=id,state,data&limit=1");
+ if(old.length){if(!old[0].data?.directed||old[0].data.inputHash!==inputHash)throw Error("El identificador ya se utilizó con otra solicitud.");return getDirectedVideo(old[0].id);}
+ if(rendering)throw Error("Ya hay un video procesándose. Consulta su estado antes de iniciar otro.");
+ if(!process.env.ELEVENLABS_API_KEY||!process.env.AI_GATEWAY_API_KEY)throw Error("Proveedor de voz o imágenes no configurado.");
+ prune();
+ const id=randomUUID(),item={id,topic:spec.title,title:spec.title,voiceId:spec.voiceId,audience:"adults",format:"directed",state:"queued",step:"En cola",created:Date.now(),downloadKey:randomUUID()+randomUUID(),directed:true,inputHash};
+ rendering=true;
+ try{
+  const admitted=await db("rpc/admit_job","POST",{p_id:id,p_topic:spec.title,p_data:{step:item.step,voiceId:item.voiceId,audience:item.audience,downloadKey:item.downloadKey,title:item.title,directed:true,inputHash},p_key:spec.requestId});
+  if(admitted!==id){rendering=false;const existing=await savedJob(admitted);if(!existing?.directed||existing.inputHash!==inputHash)throw Error("El identificador ya se utilizó con otra solicitud.");return directedState(existing);}
+ }catch(e){rendering=false;throw e;}
+ jobs.set(id,item);setImmediate(()=>billingContext.run(item,()=>runDirected(item,spec)));
+ return directedState(item);
+}
+async function approveDirected(id,confirmed){
+ if(confirmed!==true||!directedId(id))throw Error("Requiere aprobación explícita del video revisado.");
+ const job=jobs.get(id)||await savedJob(id);
+ if(!job?.directed||job.state!=="ready")throw Error("Video dirigido no disponible para aprobación.");
+ const rows=await db("videos?id=eq."+id+"&status=eq.ready&select=id,metadata,media_path");
+ const row=rows[0],m=row?.metadata;
+ if(!row||row.media_path!==id+".mp4"||!m||!["chatgpt_directed","chatgpt"].includes(m.source)||!/^[a-f0-9]{64}$/.test(m.sha256||"")||!Number.isInteger(m.bytes))throw Error("Archivo no válido para aprobación.");
+ if(m.source==="chatgpt"&&m.approved===true)return {id,approved:true,published:false,scheduled:false};
+ const changed=await db("videos?id=eq."+id+"&status=eq.ready&metadata->>source=eq.chatgpt_directed","PATCH",{metadata:{...m,source:"chatgpt",approved:true,approvedAt:new Date().toISOString()}});
+ if(!changed?.length)throw Error("No se pudo confirmar la aprobación.");
+ return {id,approved:true,published:false,scheduled:false,message:"Video disponible para GPT Plan; no se ha programado."};
+}
+const handleChatGPTBridge=createMcpBridge({db,dbHeaders,storeVideo,enqueueDirected,getDirectedVideo,approveDirected});
 const handleGPTPlan=createGPTPlanHandler({db,dbHeaders});
 export async function handleViralRequest(req,res){if(await handleChatGPTBridge(req,res))return true;const url=new URL(req.url,"http://localhost");if(!url.pathname.startsWith("/viral/"))return false;
 if(url.pathname==="/viral/health"){let database=false;try{await db("settings?select=id&limit=1");database=true;}catch{}json(res,200,{service:"vmv-viral",database,ready:Boolean(database&&process.env.VMV_VIRAL_SECRET&&process.env.ELEVENLABS_API_KEY&&process.env.OPENAI_API_KEY)});return true;}
