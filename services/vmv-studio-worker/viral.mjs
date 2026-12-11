@@ -239,11 +239,11 @@ async function runDirected(job,spec){
   job.state="working";job.step="Preparando producción dirigida";await persist(job,"working");
   const script={hook:spec.scenes[0].speech,closing:spec.scenes.at(-1).speech,questions:[],videoFormat:"directed",socialTitle:spec.title,socialCaption:spec.caption,storyboard:spec.scenes};
   await db("videos?id=eq."+job.id,"PATCH",{script,status:"rendering"});
-  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,progress:step=>{job.step=step;}});
+  const media=await renderDirectedMedia(spec,dir,{paidFetch,fluxImage,command,duration,reserveCall,progress:step=>{job.step=step;}});
   job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
   job.step="Almacenando MP4 para revisión";
   await storeVideo(job,media.video);
-  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:spec.visualMode==="stickman"?"Stickman":"Producción dirigida",visualMode:spec.visualMode||"illustration",duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false}});
+  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:spec.visualMode==="stickman"?"Stickman":spec.visualMode==="seedance"?"Historias Seedance":"Producción dirigida",visualMode:spec.visualMode||"illustration",duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false}});
   job.step="Video listo para revisión";await persist(job,"ready");job.state="ready";job.finished=Date.now();
  }catch(e){
   job.state="failed";job.step=safeErr(e);job.finished=Date.now();
