@@ -22,3 +22,9 @@ export async function readYouTubeReceipt(id,db){
  const rows=await db("youtube_uploads?video_id=eq."+id+"&select=video_id,state,youtube_id,title,privacy,publish_at,updated_at");
  return {videoId:id,receipt:rows[0]||null,scope:"Registro local de YouTube; accepted significa recibido por YouTube, no confirma visibilidad actual."};
 }
+
+// YouTube approval belongs to the explicitly confirmed upload command, not GPT Plan.
+export function youtubeMediaEligible(v){
+ const m=v?.metadata;
+ return Boolean(uuid.test(v?.id||"")&&v.media_path===v.id+".mp4"&&["chatgpt","chatgpt_directed"].includes(m?.source)&&/^[a-f0-9]{64}$/.test(m.sha256||"")&&Number.isInteger(m.bytes)&&m.bytes>0&&m.bytes<=52428800&&(m.visualMode!=="cinema"||m.cinemaReview?.dialoguePass===true));
+}

@@ -1,4 +1,4 @@
-import {validateYouTubeCommand,youtubeRelay,readYouTubeReceipt} from "./youtube-connector.mjs";
+import {validateYouTubeCommand,youtubeRelay,readYouTubeReceipt,youtubeMediaEligible} from "./youtube-connector.mjs";
 import {readFacebookInsights} from "./facebook-insights.mjs";
 import {handleFacebookStudio} from "./facebook-studio.mjs";
 import {createMcpBridge} from "./chatgpt-mcp.mjs";
@@ -314,15 +314,15 @@ if(url.pathname==="/viral/youtube-uploads"){
  try{
   const id=url.searchParams.get("id"),uuid=s=>typeof s==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
   if(req.method==="GET"&&!id){
-   const [rows,receipts]=await Promise.all([db("videos?status=eq.ready&metadata->>source=eq.chatgpt&select=id,topic,script,metadata,media_path&order=created_at.desc&limit=100"),db("youtube_uploads?select=video_id,state,youtube_id,title,privacy,publish_at,created_at&order=created_at.desc&limit=100")]);
-   const videos=rows.filter(v=>uuid(v.id)&&v.media_path===v.id+".mp4"&&/^[a-f0-9]{64}$/.test(v.metadata?.sha256||"")&&Number.isInteger(v.metadata?.bytes)&&v.metadata.bytes>0&&v.metadata.bytes<=52428800).map(v=>({id:v.id,title:v.script?.socialTitle||v.topic,description:v.script?.socialCaption||"",duration:v.metadata.duration,bytes:v.metadata.bytes}));
+   const [rows,receipts]=await Promise.all([db("videos?status=eq.ready&metadata->>source=in.(chatgpt,chatgpt_directed)&select=id,topic,script,metadata,media_path&order=created_at.desc&limit=100"),db("youtube_uploads?select=video_id,state,youtube_id,title,privacy,publish_at,created_at&order=created_at.desc&limit=100")]);
+   const videos=rows.filter(youtubeMediaEligible).map(v=>({id:v.id,title:v.script?.socialTitle||v.topic,description:v.script?.socialCaption||"",duration:v.metadata.duration,bytes:v.metadata.bytes}));
    json(res,200,{videos,receipts});return true;
   }
   if(!uuid(id)){json(res,400,{error:"Video inválido"});return true;}
   const receipts=await db("youtube_uploads?video_id=eq."+id+"&select=video_id,state,youtube_id,title,privacy,publish_at,attempt_id");
   if(req.method==="GET"){
-   const rows=await db("videos?id=eq."+id+"&status=eq.ready&metadata->>source=eq.chatgpt&select=id,media_path,metadata");const v=rows[0];const j=await savedJob(id);
-   if(!v||v.media_path!==id+".mp4"||!j||j.state!=="ready"||!j.downloadKey||!Number.isInteger(v.metadata?.bytes)||v.metadata.bytes>52428800||v.metadata.bytes<1||!/^[a-f0-9]{64}$/.test(v.metadata.sha256||"")){json(res,404,{error:"Video aprobado no disponible"});return true;}
+   const rows=await db("videos?id=eq."+id+"&status=eq.ready&metadata->>source=in.(chatgpt,chatgpt_directed)&select=id,media_path,metadata");const v=rows[0];const j=await savedJob(id);
+   if(!youtubeMediaEligible(v)||!j||j.state!=="ready"||!j.downloadKey){json(res,404,{error:"Video aprobado no disponible"});return true;}
    json(res,200,{id,bytes:v.metadata.bytes,sha256:v.metadata.sha256,videoUrl:"https://smartjob-sfv5.onrender.com/viral/jobs/"+id+"/video?key="+encodeURIComponent(j.downloadKey),receipt:receipts[0]||null});return true;
   }
   if(req.method==="POST"){
@@ -330,8 +330,8 @@ if(url.pathname==="/viral/youtube-uploads"){
    if(x.action==="claim"){
     if(receipts.length){json(res,409,{error:"Ya existe un intento de publicación. Revisa YouTube Studio antes de repetir.",receipt:receipts[0]});return true;}
     const cfg=(await db("settings?select=emergency_stop&limit=1"))[0];if(!cfg||cfg.emergency_stop){json(res,409,{error:"Publicación bloqueada por seguridad"});return true;}
-    const rows=await db("videos?id=eq."+id+"&status=eq.ready&metadata->>source=eq.chatgpt&select=id,media_path,metadata");const v=rows[0];
-    if(!v||v.media_path!==id+".mp4"||v.metadata?.sha256!==x.sha256||typeof x.title!=="string"||!x.title.trim()||x.title.length>100||!["public","unlisted","private"].includes(x.privacy)||x.publishAt&&(!Number.isFinite(Date.parse(x.publishAt))||Date.parse(x.publishAt)<Date.now()+60000||x.privacy!=="private")){json(res,400,{error:"Datos de publicación inválidos"});return true;}
+    const rows=await db("videos?id=eq."+id+"&status=eq.ready&metadata->>source=in.(chatgpt,chatgpt_directed)&select=id,media_path,metadata");const v=rows[0];
+    if(!youtubeMediaEligible(v)||v.metadata.sha256!==x.sha256||typeof x.title!=="string"||!x.title.trim()||x.title.length>100||!["public","unlisted","private"].includes(x.privacy)||x.publishAt&&(!Number.isFinite(Date.parse(x.publishAt))||Date.parse(x.publishAt)<Date.now()+60000||x.privacy!=="private")){json(res,400,{error:"Datos de publicación inválidos"});return true;}
     try{const result=await db("youtube_uploads","POST",{video_id:id,attempt_id:x.attemptId,state:"uploading",title:x.title,privacy:x.privacy,publish_at:x.publishAt||null});if(result.length!==1)throw Error("claim");}catch{json(res,409,{error:"No se pudo reservar la publicación. No reintentes sin consultar el estado."});return true;}
     json(res,200,{claimed:true});return true;
    }
