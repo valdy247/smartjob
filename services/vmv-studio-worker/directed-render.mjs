@@ -1,5 +1,6 @@
 import {writeFile,readFile,stat} from "node:fs/promises";
 import {checkpointKey} from "./directed-checkpoints.mjs";
+import {parsePuzzle,renderPuzzleClips} from "./visual-puzzle.mjs";
 import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
@@ -37,6 +38,7 @@ export function validateDirected(a){
   if(speech.split(" ").length>45)throw Error("Cada escena admite hasta 45 palabras.");
   return visualMode==="stickman"?{speech,vector:validateVectorScene(s.vector)}:{speech,imagePrompt:s.imagePrompt.trim(),motion:s.motion||"push"};
  });
+ parsePuzzle({visualMode,scenes});
  const narration=scenes.map(s=>s.speech).join(" ");
  if(narration.length>1800||narration.split(" ").length>250)throw Error("La narración supera el límite de 1800 caracteres o 250 palabras.");
  if(seedance&&(narration.split(" ").length<45||narration.split(" ").length>95||scenes.some(s=>s.speech.split(" ").length>18)))throw Error("La narración Seedance requiere entre 45 y 95 palabras, máximo 18 por escena.");
@@ -97,15 +99,18 @@ export async function renderDirectedMedia(spec,dir,deps){
   if(!r.ok)throw Error("ElevenLabs: narración no disponible ("+r.status+").");
   d=await r.json();
  }
- const audio=path.join(dir,"voice.mp3");
+ let audio=path.join(dir,"voice.mp3");
  if(typeof d.audio_base64!=="string"||d.audio_base64.length>8_000_000)throw Error("Audio inválido.");
  const bytes=Buffer.from(d.audio_base64,"base64");if(bytes.length<1000)throw Error("Audio incompleto.");
  await writeFile(audio,bytes);
- const total=await duration(audio);if(!Number.isFinite(total)||total<5||total>150)throw Error("Duración de narración fuera del límite.");
- const words=wordsFromAlignment(d.alignment,spec.narration,total);
- const timeline=speechTimeline(spec.scenes,total,d.alignment);
+ let total=await duration(audio);if(!Number.isFinite(total)||total<5||total>150)throw Error("Duración de narración fuera del límite.");
+ let words=wordsFromAlignment(d.alignment,spec.narration,total);
+ let timeline=speechTimeline(spec.scenes,total,d.alignment);
  if(checkpoints&&!savedVoice){progress("Guardando narración y sincronización");const snapshot=Buffer.from(JSON.stringify({audio_base64:d.audio_base64,alignment:d.alignment}));await writeFile(path.join(dir,"voice-checkpoint.json"),snapshot);await checkpoints.save(voiceKey,snapshot,"application/json");}
  const vector=spec.visualMode==="stickman",seedance=spec.visualMode==="seedance",fps=vector?FPS:24,clips=[];
+ const puzzle=parsePuzzle(spec);
+ if(puzzle){const out=await renderPuzzleClips({rounds:puzzle,segments:timeline.segments,words,audio,dir,deps});clips.push(...out.clips);audio=out.audio;total=out.total;words=out.words;timeline={segments:out.segments};}
+ else {
  const plan=seedance?seedancePlan(timeline.segments,total):null;
  for(let i=0;i<spec.scenes.length;i++){
   const scene=spec.scenes[i],seg=timeline.segments[i];
@@ -121,6 +126,7 @@ export async function renderDirectedMedia(spec,dir,deps){
   const filter=motionFilter(scene.motion,frames/fps,fps);
   await command("ffmpeg",["-y","-i",image,"-vf",filter.vf,"-frames:v",String(frames),"-an","-c:v","libx264","-preset","ultrafast","-crf","20",clip],120000);
   clips.push(clip);
+ }
  }
  const list=path.join(dir,"clips.txt"),ass=path.join(dir,"captions.ass"),video=path.join(dir,"directed.mp4");
  await writeFile(list,clips.map(p=>"file '"+p+"'").join("\n")+"\n");
