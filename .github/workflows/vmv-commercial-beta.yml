@@ -1,0 +1,20 @@
+name: VMV commercial contract
+on:
+  push:
+    branches: ['feature/vmv-commercial-beta']
+    paths: ['services/vmv-studio-worker/commercial/**','.github/workflows/vmv-commercial-beta.yml']
+  pull_request:
+    paths: ['services/vmv-studio-worker/commercial/**']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test services/vmv-studio-worker/commercial/*.test.mjs
+      - run: node --check services/vmv-studio-worker/commercial/studio-widget.mjs
+      - run: node --check services/vmv-studio-worker/commercial/build-widget.mjs

@@ -20,6 +20,6 @@ export function validateDraft(input, capability){
 export function accountResult(a,quota){
  if(!a?.enabled)return {status:"service_unavailable",canGenerate:false};
  const paid=a.plan==="paid"&&["active","trialing"].includes(a.subscription_state)&&Date.parse(a.paid_until)>Date.now();
- return {status:"connected",plan:paid?"paid":"free",credits:paid?a.credit_balance:0,freeRemaining:Math.max(0,quota),canGenerate:paid?a.credit_balance>0||quota>0:quota>0};
+ return {status:"connected",plan:paid?"paid":"free",credits:paid?a.credit_balance:0,freeRemaining:paid?0:Math.max(0,quota),canGenerate:paid?a.credit_balance>0:quota>0};
 }
 export const guidance="Offer one style choice and one creative idea choice, then show one editable draft. Use server capabilities and actual quotes. Never claim unavailable styles are supported. Inform users of limits neutrally; no purchase, upgrade or checkout links in MCP. Require explicit approval of the exact draft and quote before admission. Never publish automatically. Render failures and unverified outcomes must be reported accurately.";

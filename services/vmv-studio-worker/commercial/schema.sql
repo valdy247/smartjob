@@ -59,7 +59,7 @@ grant select,insert,update,delete on all tables in schema vmv_commercial to serv
 grant usage,select on all sequences in schema vmv_commercial to service_role;
 -- All mutations use invoker rights and the isolated service role. The API derives p_user
 -- from verified identity; never from user-supplied tool arguments.
-create function vmv_commercial.admit(p_user uuid,p_request uuid,p_spec jsonb) returns jsonb
+create function vmv_commercial.admit(p_user uuid,p_request uuid,p_spec jsonb,p_expected_credits integer) returns jsonb
 language plpgsql security invoker set search_path='' as $$
 declare a vmv_commercial.accounts%rowtype; c vmv_commercial.catalog%rowtype;
  l vmv_commercial.limits%rowtype; j vmv_commercial.jobs%rowtype; n int; charge int; is_free boolean;
@@ -85,6 +85,7 @@ begin
  charge:=case when is_free then 0 else ((n+9)/10)*c.credits_per_10s end;
  if is_free and (not c.free_allowed or c.provider_budget_cents<>0) then raise exception 'subscription_required'; end if;
  if is_free and (select count(*) from vmv_commercial.jobs where user_id=p_user and free_job and created_at>=day_start)>=l.daily_free_per_user then raise exception 'daily_limit'; end if;
+ if p_expected_credits is distinct from charge then raise exception 'quote_changed'; end if;
  if a.credit_balance<charge then raise exception 'insufficient_credits'; end if;
  if (select count(*) from vmv_commercial.jobs where created_at>=day_start)>=l.daily_global_jobs then raise exception 'capacity_limit'; end if;
  if (select coalesce(sum(provider_budget_cents),0) from vmv_commercial.jobs where created_at>=day_start)+c.provider_budget_cents>l.daily_provider_cents then raise exception 'budget_limit'; end if;
