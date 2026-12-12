@@ -140,10 +140,11 @@ export async function renderVectorClip(scene,seconds,file){
  const spec=validateVectorScene(scene);
  return renderSVGClip(t=>frameSVG(spec,t,seconds),seconds,file);
 }
-export async function renderSVGClip(frame,seconds,file){
+export async function renderSVGClip(frame,seconds,file,{width=720,height=1280}={}){
+ if(![[720,1280],[1080,1920]].some(([w,h])=>w===width&&h===height))throw Error("Invalid vector dimensions");
  if(!Number.isFinite(seconds)||seconds<.25||seconds>150)throw Error("Invalid clip duration");
  const frames=Math.max(1,Math.round(seconds*FPS));
- const proc=spawn("ffmpeg",["-y","-loglevel","error","-threads","1","-f","rawvideo","-pixel_format","rgb24","-video_size","720x1280","-framerate",String(FPS),"-i","pipe:0","-an","-c:v","libx264","-threads","1","-preset","ultrafast","-crf","20","-pix_fmt","yuv420p","-movflags","+faststart",file],{stdio:["pipe","ignore","pipe"]});
+ const proc=spawn("ffmpeg",["-y","-loglevel","error","-threads","1","-f","rawvideo","-pixel_format","rgb24","-video_size",width+"x"+height,"-framerate",String(FPS),"-i","pipe:0","-an","-c:v","libx264","-threads","1","-preset","ultrafast","-crf","20","-pix_fmt","yuv420p","-movflags","+faststart",file],{stdio:["pipe","ignore","pipe"]});
  let stderr="",inputError=null;
  proc.stderr.on("data",b=>stderr=(stderr+b.toString()).slice(-1200));
  proc.stdin.on("error",e=>{inputError=e;});
@@ -153,7 +154,7 @@ export async function renderSVGClip(frame,seconds,file){
   for(let i=0;i<frames;i++){
    if(inputError||proc.exitCode!==null||proc.signalCode!==null)throw Error("Vector encoder terminated");
    const bytes=await sharp(Buffer.from(frame(i/FPS))).removeAlpha().raw().toBuffer();
-   if(bytes.length!==WIDTH*HEIGHT*3)throw Error("Invalid frame buffer");
+   if(bytes.length!==width*height*3)throw Error("Invalid frame buffer");
    if(!proc.stdin.write(bytes))await Promise.race([once(proc.stdin,"drain"),completion.then(()=>{throw Error("Encoder closed");})]);
   }
   proc.stdin.end();const [code]=await completion;if(code!==0)throw Error("Vector encoder failed: "+stderr);

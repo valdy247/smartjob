@@ -6,11 +6,11 @@ import {createReadStream} from "node:fs";
 import {createHash} from "node:crypto";
 import path from "node:path";
 export const STORY_MARKER="VMV-SILENT-STORY-V1:";
-const BG=["bedroom","table","shop","path","cemetery","sunset"];
+const BG=["bedroom","table","shop","path","cemetery","sunset","clinic","maternity","nursery","classroom","playground","familyroom"];
 const POSE=["stand","sit","walk","kneel","offer","lean","count"];
 const MOOD=["sad","neutral","kind","tender","grief","hope"];
-const ROLE=["elder","seller","adult"];
-const PROPS=["photo","flower","jar","coin","grave","bouquet"];
+const ROLE=["elder","seller","adult","mother","doctor","child"];
+const PROPS=["photo","flower","jar","coin","grave","bouquet","ultrasound","newborn","blocks","book","pencil","ball","drawing","backpack"];
 const clamp=(n,a=0,b=1)=>Math.max(a,Math.min(b,n));
 const ease=n=>{n=clamp(n);return n*n*(3-2*n)};
 const mix=(a,b,t)=>a+(b-a)*t;
@@ -29,10 +29,10 @@ export function validateStoryScene(o){
  const seconds=num(o.seconds,2,10,5);if(Math.abs(seconds*FPS-Math.round(seconds*FPS))>1e-6)throw Error("Duración muda debe coincidir con fotogramas.");
  if(!BG.includes(o.bg)||!Array.isArray(o.actors)||o.actors.length<1||o.actors.length>4||!Array.isArray(o.props||[])||(o.props||[]).length>14)throw Error("Escena muda inválida.");
  const cam=c=>{if(!Array.isArray(c)||c.length!==3)throw Error("Cámara inválida.");return [num(c[0],0,720,360),num(c[1],0,1280,640),num(c[2],1,3,1)]};
- const actors=o.actors.map(a=>{exact(a,["role","x","y","s","toX","toY","pose","next","at","mood","hand","after","face","tear","tilt","look","reach","seat","contact","moodTo","moodAt","tearAt"]);
+ const actors=o.actors.map(a=>{exact(a,["role","x","y","s","toX","toY","pose","next","at","mood","hand","after","face","tear","tilt","look","reach","seat","contact","moodTo","moodAt","tearAt","missingArm","pregnant"]);
   const x=num(a.x,-180,900,360),y=num(a.y,250,1450,950);
   const point=v=>{if(v===undefined)return null;if(!Array.isArray(v)||v.length!==2)throw Error("Objetivo de actuación inválido.");return [num(v[0],-180,900,360),num(v[1],0,1450,950)]};
-  return {role:en(a.role,ROLE,"elder"),x,y,s:num(a.s,.25,2.2,1),toX:num(a.toX,-180,900,x),toY:num(a.toY,250,1450,y),pose:en(a.pose,POSE,"stand"),next:en(a.next,POSE,a.pose||"stand"),at:num(a.at,.1,.95,.5),mood:en(a.mood,MOOD,"sad"),hand:en(a.hand,[...PROPS,"none"],"none"),after:en(a.after,[...PROPS,"none"],a.hand||"none"),face:en(a.face,[-1,1],1),tear:a.tear===true,tilt:num(a.tilt,-35,35,0),look:point(a.look),reach:point(a.reach),seat:point(a.seat),contact:point(a.contact),moodTo:en(a.moodTo,MOOD,a.mood||"sad"),moodAt:num(a.moodAt,0,1,.6),tearAt:num(a.tearAt,0,1,0)};
+  return {role:en(a.role,ROLE,"elder"),x,y,s:num(a.s,.25,2.2,1),toX:num(a.toX,-180,900,x),toY:num(a.toY,250,1450,y),pose:en(a.pose,POSE,"stand"),next:en(a.next,POSE,a.pose||"stand"),at:num(a.at,.1,.95,.5),mood:en(a.mood,MOOD,"sad"),hand:en(a.hand,[...PROPS,"none"],"none"),after:en(a.after,[...PROPS,"none"],a.hand||"none"),face:en(a.face,[-1,1],1),tear:a.tear===true,tilt:num(a.tilt,-35,35,0),look:point(a.look),reach:point(a.reach),seat:point(a.seat),contact:point(a.contact),moodTo:en(a.moodTo,MOOD,a.mood||"sad"),moodAt:num(a.moodAt,0,1,.6),tearAt:num(a.tearAt,0,1,0),missingArm:en(a.missingArm,["none","left","right"],"none"),pregnant:a.pregnant===true};
  });
  const props=(o.props||[]).map(a=>{exact(a,["kind","x","y","s","toX","toY","from","until","turn","rot","fromActor","toActor"]);
   const x=num(a.x,-200,920,360),y=num(a.y,0,1420,800),from=num(a.from,0,1,0),until=num(a.until,0,1,1);if(!PROPS.includes(a.kind)||until<=from)throw Error("Objeto de escena inválido.");
@@ -44,6 +44,15 @@ export function validateStoryScene(o){
 function flower(t){return line([[0,30],[-2,7],[0,-25]],"#627f65",4)+P("M0 12 Q-28 -7 -24 13 Q-12 24 0 12","#6d956f")+P("M-1 2 Q22 -18 22 0 Q10 10 -1 2","#769e74")+[0,1,2,3,4].map(i=>ellipse(Math.cos(i*Math.PI*2/5)*9,-29+Math.sin(i*Math.PI*2/5)*9,10,9,"#d96f80",ink,1)).join("")+ellipse(0,-29,5,5,"#f4ce78")}
 function photo(){return rect(-37,-29,74,58,"#f4e6c9",4,ink,2)+rect(-31,-23,62,42,"#b8c8ba",2)+ellipse(-14,-9,11,12,paper,ink,1.8)+ellipse(12,-9,11,12,paper,ink,1.8)+P("M1 -11 Q2 -26 15 -22 Q29 -20 23 -6 L19 -13 Q13 -11 7 -15Z","#6b4e56")+P("M-25 17 Q-25 3 -14 3 Q0 3 0 17Z","#718993")+P("M0 17 Q0 3 12 3 Q26 3 26 17Z","#bc7d8b")+line([[-18,-5],[-14,-2],[-10,-5]],ink,1.3)+line([[8,-5],[12,-2],[16,-5]],ink,1.3)+ellipse(-18,-11,1.4,2,ink)+ellipse(-10,-11,1.4,2,ink)+ellipse(8,-11,1.4,2,ink)+ellipse(16,-11,1.4,2,ink)}
 function prop(k,t){
+ if(k==="ultrasound")return rect(-46,-35,92,70,"#f5f0e8",4,ink,2)+rect(-39,-28,78,49,"#323d4b",2)+P("M-25 12 Q-17 -22 0 -20 Q19 -26 26 -10 Q30 7 10 11 Q-1 25 -15 11Z","#aebac7")+ellipse(11,-11,11,10,"#e1e1da")+P("M-11 -6 Q10 3 -9 14","none","#e1e1da",4)+line([[-33,27],[-4,27]],"#aab5c0",2);
+ if(k==="newborn")return group(0,0,1,P("M-52 -8 Q-52 -34 -24 -35 Q15 -34 51 -2 Q55 20 37 34 Q-5 43 -41 20Z","#79a8b5",ink,3)+ellipse(-29,-13,26,26,paper,ink,3)+P("M-43 -35 Q-28 -46 -17 -34","none","#66525a",3)+line([[-40,-13],[-32,-11],[-26,-14]],ink,2)+line([[-18,-13],[-11,-11]],ink,2)+P("M-33 -3 Q-29 2 -24 -3","none",ink,2)+P("M-7 -8 Q10 -19 20 -6 L27 4","none",ink,9)+P("M-7 -8 Q10 -19 20 -6 L27 4","none",paper,6)+ellipse(28,4,6,6,paper,ink,1)+P("M-6 7 Q0 26 25 32 M8 -20 Q12 0 45 16","none","#4d8193",2),0);
+ if(k==="blocks")return rect(-33,-24,30,28,"#e0ae69",3,ink,2)+rect(3,-14,31,28,"#7ca6b0",3,ink,2)+rect(-13,-56,30,28,"#bb7a8f",3,ink,2);
+ if(k==="book")return P("M0 -25 Q-19 -35 -40 -23 L-40 24 Q-19 13 0 25 Q20 12 40 24 L40 -23 Q20 -34 0 -25Z","#faf0d9",ink,2)+line([[0,-25],[0,24]],"#9b8c7b",2)+line([[-31,-11],[-7,-7]],"#b0a194",2)+line([[8,-7],[31,-11]],"#b0a194",2);
+ if(k==="pencil")return group(0,0,1,rect(-4,-28,8,48,"#e3b85e",1,ink,1)+P("M-4 20 L0 30 L4 20Z","#b49a7d",ink,1)+rect(-4,-31,8,7,"#b67889",2),22);
+ if(k==="ball")return ellipse(0,0,26,26,"#d88a65",ink,3)+P("M-25 0 Q0 -19 25 0 M0 -25 Q-17 0 0 25 M-18 -18 L18 18","none","#a45b4b",2);
+ if(k==="drawing")return rect(-40,-31,80,62,"#fff4e2",3,ink,2)+ellipse(-14,-12,8,8,"#e5b39f",ink,1)+ellipse(13,-8,6,6,"#e5b39f",ink,1)+line([[-14,-4],[-14,15],[-22,25]],"#b67d8a",4)+line([[-14,1],[3,7],[13,-2],[13,17],[19,24]],"#7297a5",4)+P("M-3 -19 C-19 -29 -19 -7 0 -2 C19 -7 19 -29 3 -19Z","#d17c8b");
+ if(k==="backpack")return rect(-25,-35,50,61,"#c8a16e",12,ink,3)+rect(-17,1,34,20,"#e4b976",4,ink,2)+P("M-10 -35 Q0 -51 10 -35","none",ink,3);
+
  if(k==="photo")return photo();
  if(k==="flower")return flower(t);
  if(k==="coin")return ellipse(0,0,12,8,"#e5bb70","#8d704c",2)+ellipse(0,0,7,4,"none","#ac8a53",1);
@@ -81,8 +90,8 @@ export function actorRig(a,t,p,scene){
   r.hip[1]-=2.5*Math.sin(travel/84*Math.PI*2)**2*edge*w;
  }
  if(a.contact){const contactWeight=a.pose==="lean"?1:a.next==="lean"?q:0;if(contactWeight){const hx=a.contact[0]-a.face*(r.head[0]+47)*a.s,hy=a.contact[1]-r.head[1]*a.s;x=mix(x,hx,contactWeight);y=mix(y,hy,contactWeight);}}
- if(hand==="photo"||hand==="flower"){
-  const photo=hand==="photo",holding=photo?[r.chest[0]+27,r.chest[1]+48]:[r.chest[0]+27,r.chest[1]+40];
+ if(["photo","flower","ultrasound","newborn","drawing","book","blocks"].includes(hand)){
+  const photo=["photo","ultrasound","drawing","book","newborn"].includes(hand),holding=photo?[r.chest[0]+27,r.chest[1]+48]:[r.chest[0]+27,r.chest[1]+40];
   if(a.pose!=="offer"&&a.next!=="offer"){r.hands[1]=holding;r.hands[0]=[holding[0]-38,holding[1]+8];}
  }
  if(a.pose==="count"&&q<.9){r.hands[0][0]+=Math.sin(t*3.4)*10;r.hands[0][1]-=Math.max(0,Math.sin(t*3.4))*10;}
@@ -98,16 +107,21 @@ export function actorRig(a,t,p,scene){
 const smoothstep=x=>ease(x);
 function character(a,t,p,scene,index){
  const {x,y,r,hand,head}=actorRig(a,t,p,scene);
- const old=a.role==="elder",shirt=old?"#7c8d9c":a.role==="seller"?"#b88674":"#839783";
+ const old=a.role==="elder",mother=a.role==="mother",child=a.role==="child",doctor=a.role==="doctor",shirt=old?"#7c8d9c":a.role==="seller"?"#b88674":mother?"#bb7e90":child?"#6395a8":doctor?"#e7e9df":"#839783";
  let b=ellipse(0,4,58,11,"#26313b30");
  let limbs="";
  for(let i=0;i<2;i++){limbs+=line([[r.hip[0]+(i?6:-6),r.hip[1]],r.knees[i],r.feet[i]],ink,10)+line([[r.hip[0]+(i?6:-6),r.hip[1]],r.knees[i],r.feet[i]],"#596775",6)+ellipse(r.feet[i][0]+6,r.feet[i][1],17,7,"#4e4950",ink,2)}
- for(let i=0;i<2;i++){limbs+=line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],ink,9)+line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],shirt,6)+ellipse(...r.hands[i],7,7,paper,ink,2)}
+ for(let i=0;i<2;i++){if(a.missingArm===(i?"right":"left"))continue;limbs+=line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],ink,9)+line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],shirt,6)+ellipse(...r.hands[i],7,7,paper,ink,2)}
  const [hx,hy]=r.hip,[cx,cy]=r.chest,[ex,ey]=r.head;
  limbs+=P("M"+f(cx-24)+" "+f(cy-7)+" Q"+f(cx)+" "+f(cy-18)+" "+f(cx+25)+" "+f(cy-7)+" L"+f(hx+23)+" "+f(hy+5)+" Q"+f(hx)+" "+f(hy+14)+" "+f(hx-23)+" "+f(hy+5)+"Z",shirt,ink,3);
+ if(a.pregnant)limbs+=ellipse(cx+17,hy-15,35,34,shirt,ink,3);
+ if(a.missingArm!=="none"){const side=a.missingArm==="left"?-1:1;limbs+=ellipse(cx+side*21,cy+8,7,10,shirt,ink,2);}
+ if(doctor)limbs+=line([[cx-17,cy+7],[cx,hy-9],[cx+17,cy+7]],"#8a9a9e",2)+rect(cx+8,cy+24,12,9,"#7b9eaa",1);
  if(old)limbs+=line([[cx-25,cy+1],[cx+26,cy+9]],"#c29879",11)+P("M"+f(cx+14)+" "+f(cy+7)+" l12 45 l-13 8 l-12 -48Z","#b77e69",ink,1);
  let face=ellipse(0,0,47,47,paper,ink,4);
  if(old){face+=P("M-43 -10 Q-50 -42 -24 -44 Q-17 -54 -8 -44 Q4 -51 11 -43 Q29 -48 41 -21 Q27 -30 16 -31 Q-3 -39 -22 -30Z","#c5c0b8",ink,2)+line([[-35,18],[-31,25]],"#aaa6a3",2)+line([[30,18],[33,25]],"#aaa6a3",2)}
+ else if(mother){face+=ellipse(39,-30,17,20,"#68525b",ink,2)+P("M-44 -6 Q-51 -47 -13 -46 Q38 -57 46 -12 Q25 -22 12 -33 Q-11 -12 -44 -6Z","#68525b",ink,2)+ellipse(-30,29,3,4,"#e8bc74",ink,1);}
+ else if(child)face+=P("M-43 -13 Q-40 -45 -18 -43 Q-7 -57 5 -43 Q28 -53 44 -20 Q14 -27 0 -33 Q-23 -18 -43 -13Z","#68525b",ink,2);
  else face+=P("M-44 -6 Q-51 -47 -13 -46 Q38 -57 46 -12 Q17 -32 -2 -22 Q-25 -15 -44 -6Z","#67535a",ink,2);
  const blink=(t%3.7)>3.57,mood=p>=a.moodAt?a.moodTo:a.mood,sad=["sad","tender","grief"].includes(mood),g=a.look?gazeVector(head,a.look):hand==="photo"||hand==="flower"?[2,4]:[2,0];
  face+=ellipse(-16+g[0]*a.face,-2+g[1],4,blink?1:mood==="grief"?3:6,ink)+ellipse(16+g[0]*a.face,-2+g[1],4,blink?1:mood==="grief"?3:6,ink);
@@ -116,13 +130,40 @@ function character(a,t,p,scene,index){
  face+=sad?P("M-12 22 Q0 11 12 22","none",ink,3):P("M-12 17 Q0 27 12 17","none",ink,3);
  if(a.tear&&p>=a.tearAt){const d=((p-a.tearAt)*scene.seconds*.55)%1;face+=ellipse(24,9+d*23,3,5,"#92bdd3")}
  limbs+=group(ex,ey,1,face,a.tilt+Math.sin(t*1.4)*1.5);
- if(hand!=="none"&&!scene.props.some(o=>o.kind===hand&&(o.fromActor===index||o.toActor===index)&&p>=o.from&&p<=o.until))limbs+=group(r.hands[1][0]+5,r.hands[1][1]-5,hand==="photo"?.95:hand==="flower"?1.1:.65,prop(hand,t),hand==="photo"?-8:0);
+ if(hand!=="none"&&!scene.props.some(o=>o.kind===hand&&(o.fromActor===index||o.toActor===index)&&p>=o.from&&p<=o.until))limbs+=group(r.hands[1][0]+5,r.hands[1][1]-5,hand==="newborn"?1.22:["photo","ultrasound","drawing","book"].includes(hand)?.95:hand==="flower"?1.1:.65,prop(hand,t),hand==="photo"?-8:0);
  return group(x,y,a.s,b+'<g transform="scale('+a.face+' 1)">'+limbs+'</g>');
 }
 function windowShape(x,y,w,h){return rect(x,y,w,h,"#b9c5c7",5,"#6f777b",5)+rect(x+8,y+8,w-16,h-16,"#9dabb9",3)+P("M"+(x+10)+" "+(y+h*.75)+" Q"+(x+w*.35)+" "+(y+h*.45)+" "+(x+w-10)+" "+(y+h*.68)+" L"+(x+w-10)+" "+(y+h-10)+" L"+(x+10)+" "+(y+h-10)+"Z","#778995")+line([[x+w/2,y+3],[x+w/2,y+h-3]],"#e2d8c8",7)+line([[x+3,y+h*.5],[x+w-3,y+h*.5]],"#e2d8c8",7)}
 function tree(x,y,s,t){return group(x,y,s,P("M-10 0 Q-14 -88 0 -156 Q8 -101 13 0Z","#766d6d")+line([[0,-100],[-47,-151]],"#766d6d",12)+line([[1,-115],[42,-162]],"#766d6d",10)+ellipse(-34,-161,62,54,"#899b91")+ellipse(25,-176,68,65,"#7f9289")+ellipse(2,-204,63,55,"#97a69a"),Math.sin(t*.6)*.8)}
+function familyBackground(s,t,p){
+ const hospital=["clinic","maternity"].includes(s.bg),outdoor=s.bg==="playground",school=s.bg==="classroom";
+ let b=rect(0,0,720,1280,outdoor?"url(#sky)":hospital?"#dce6e7":"#e9dbcf");
+ if(outdoor){
+  b+=ellipse(568,225,65,65,"#f4d291")+P("M0 640 Q185 492 360 645 Q550 505 720 600 L720 1280 L0 1280Z","#9eb6a1")+tree(88,710,1.4,t)+tree(625,735,1.2,t)+P("M0 915 Q380 830 720 925 L720 1280 L0 1280Z","#b1ad92");
+  b+=line([[440,848],[528,480],[610,848]],"#6d8790",15)+line([[528,480],[686,480]],"#6d8790",15)+line([[600,489],[600,720]],"#786e69",4)+line([[650,489],[650,720]],"#786e69",4)+rect(585,719,80,12,"#bb8d73",5);
+  return b;
+ }
+ b+=rect(0,730,720,550,hospital?"#a9bac2":"#ac9787")+rect(0,720,720,13,hospital?"#89a5b0":"#b49c89");
+ for(let i=0;i<9;i++)b+=line([[0,770+i*60],[720,770+i*60]],hospital?"#9bb0b9":"#9b897c",2);
+ b+=windowShape(410,155,240,300)+P("M418 466 L648 466 L715 870 L370 870Z",hospital?"#f9f8e833":"#fff0cd44");
+ if(hospital){
+  b+=rect(44,188,246,320,"#f8f6ee",5,"#8fa7b0",4)+rect(63,207,208,210,"#a7c1ca",3)+rect(137,248,56,130,"#f3f5ed",3)+rect(100,285,130,56,"#f3f5ed",3)+line([[94,453],[240,453]],"#a3b7bc",5);
+  b+=rect(36,684,325,142,"#9cb4c0",12,ink,3)+rect(55,658,308,58,"#f6f1e5",14,ink,2)+rect(55,824,306,17,"#6c8b98",4)+rect(65,841,15,87,"#718f9b",3)+rect(335,841,15,87,"#718f9b",3);
+  if(s.bg==="clinic"){b+=rect(456,546,184,137,"#748a96",10,ink,4)+rect(468,558,160,112,"#334651",5)+group(548,609,1.45,prop("ultrasound",t))+line([[548,686],[548,790]],"#718f9b",10)+rect(495,785,105,12,"#718f9b",5);}
+  else b+=rect(458,604,195,153,"#bdcfd2",8,"#829ca7",3)+rect(470,614,171,96,"#eef0e8",10)+rect(482,753,12,140,"#829ca7",3)+rect(617,753,12,140,"#829ca7",3);
+ }else if(school){
+  b+=rect(35,205,320,250,"#668d86",5,"#8d7667",8)+line([[70,260],[180,260]],"#e2e3cf",4)+line([[70,300],[295,300]],"#e2e3cf",4)+line([[70,340],[245,340]],"#e2e3cf",4)+rect(93,766,498,28,"#b58d66",5,ink,2)+rect(117,793,16,180,"#896e5f",3)+rect(552,793,16,180,"#896e5f",3)+rect(176,835,125,18,"#947766",4)+rect(181,853,12,99,"#947766",2)+rect(280,853,12,99,"#947766",2);
+ }else {
+  b+=rect(50,285,180,237,"#b5977c",5)+rect(62,300,156,97,"#d8c4a8",2)+group(115,347,.9,prop("blocks",t))+group(184,345,.75,prop("book",t))+rect(62,412,156,97,"#d8c4a8",2)+group(133,461,.9,prop("ball",t));
+  b+=ellipse(350,1060,294,117,"#cab1a9")+ellipse(350,1060,258,92,"none","#ae8f88",3);
+  if(s.bg==="familyroom")b+=rect(44,656,222,190,"#9e8791",18,ink,3)+rect(54,799,205,54,"#b598a4",13)+rect(68,851,13,72,"#7a6467",2)+rect(229,851,13,72,"#7a6467",2);
+ }
+ return b;
+}
+
 function background(s,t,p){
  let b="",warm=s.light==="warm",dusk=s.light==="dusk";
+ if(["clinic","maternity","nursery","classroom","playground","familyroom"].includes(s.bg))return familyBackground(s,t,p);
  if(s.bg==="bedroom"||s.bg==="table"){
   b=rect(0,0,720,1280,"#dfd6c6")+rect(0,0,720,735,"url(#room)")+rect(0,735,720,545,"#9b8d82");
   for(let i=0;i<9;i++)b+=line([[0,770+i*61],[720,770+i*61]],"#8d7f77",2);
@@ -151,10 +192,10 @@ function background(s,t,p){
  }
  return b;
 }
-export function storyFrame(s,t){
+export function storyFrame(s,t,hd=false){
  const p=clamp(t/s.seconds),q=ease(p),[cx,cy,z]=s.camera.map((n,i)=>mix(n,s.cameraTo[i],q)),w=720/z,h=1280/z;
  const view=[clamp(cx-w/2,0,720-w),clamp(cy-h/2,0,1280-h),w,h].map(f).join(" ");
- let out='<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280" viewBox="'+view+'"><defs><linearGradient id="room" x2="0" y2="1"><stop stop-color="#d9d4c9"/><stop offset="1" stop-color="#b6aa9f"/></linearGradient><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#8196a9"/><stop offset=".8" stop-color="#d2d4c9"/></linearGradient><linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#7b8da4"/><stop offset=".48" stop-color="#e3bd9a"/><stop offset="1" stop-color="#c2a99c"/></linearGradient><radialGradient id="v"><stop offset=".6" stop-color="#26313b" stop-opacity="0"/><stop offset="1" stop-color="#26313b" stop-opacity=".25"/></radialGradient></defs>';
+ let out='<svg xmlns="http://www.w3.org/2000/svg" width="'+(hd?1080:720)+'" height="'+(hd?1920:1280)+'" viewBox="'+view+'"><defs><linearGradient id="room" x2="0" y2="1"><stop stop-color="#d9d4c9"/><stop offset="1" stop-color="#b6aa9f"/></linearGradient><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#8196a9"/><stop offset=".8" stop-color="#d2d4c9"/></linearGradient><linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#7b8da4"/><stop offset=".48" stop-color="#e3bd9a"/><stop offset="1" stop-color="#c2a99c"/></linearGradient><radialGradient id="v"><stop offset=".6" stop-color="#26313b" stop-opacity="0"/><stop offset="1" stop-color="#26313b" stop-opacity=".25"/></radialGradient></defs>';
  out+=background(s,t,p);
  const rigs=s.actors.map(a=>actorRig(a,t,p,s));
  const items=[...s.actors.map((a,i)=>({y:rigs[i].y,body:character(a,t,p,s,i)})),...s.props.filter(a=>p>=a.from&&p<=a.until).map(a=>{const m=ease((p-a.from)/((a.until-a.from)*a.turn)),start=a.fromActor===null?[a.x,a.y]:rigs[a.fromActor].grip,end=a.toActor===null?[a.toX,a.toY]:rigs[a.toActor].grip;return {y:Math.max(a.fromActor===null?0:rigs[a.fromActor].y,a.toActor===null?0:rigs[a.toActor].y,mix(start[1],end[1],m))+1,body:group(mix(start[0],end[0],m),mix(start[1],end[1],m),a.s,prop(a.kind,t),a.rot)}})];
@@ -175,7 +216,7 @@ export async function renderSilentStory(spec,dir,{command,duration,progress}){
  for(let i=0;i<spec.scenes.length;i++){
   const s=spec.scenes[i].story,file=path.join(dir,"silent-"+i+".mp4");
   progress("Escena "+(i+1)+"/"+spec.scenes.length+": actuación vectorial sin audio");
-  await renderSVGClip(t=>storyFrame(s,t),s.seconds,file);
+  await renderSVGClip(t=>storyFrame(s,t,true),s.seconds,file,{width:1080,height:1920});
   clips.push(file);timeline.push({start:total,end:total+s.seconds});total+=s.seconds;
  }
  const list=path.join(dir,"silent-clips.txt"),video=path.join(dir,"directed.mp4");
@@ -186,5 +227,5 @@ export async function renderSilentStory(spec,dir,{command,duration,progress}){
  const size=(await stat(video)).size,actual=await duration(video);
  if(size<25000||size>50*1024*1024||Math.abs(actual-total)>.1)throw Error("MP4 mudo fuera del estándar.");
  const hash=createHash("sha256");for await(const chunk of createReadStream(video))hash.update(chunk);
- return {video,bytes:size,duration:actual,sha256:hash.digest("hex"),timeline};
+ return {video,bytes:size,duration:actual,sha256:hash.digest("hex"),timeline,width:1080,height:1920};
 }

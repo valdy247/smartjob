@@ -251,7 +251,7 @@ async function runDirected(job,spec){
   job.cinemaReview=media.review;job.duration=media.duration;job.bytes=media.bytes;job.title=spec.title;job.socialCaption=spec.caption;job.video=media.video;
   job.step="Almacenando MP4 para revisión";
   await storeVideo(job,media.video);
-  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:spec.visualMode==="stickman"?"Stickman":spec.visualMode==="seedance"?"Historias Seedance":spec.visualMode==="cinema"?"Cinema Engine":"Producción dirigida",visualMode:spec.visualMode||"illustration",...(spec.silent?{silent:true}:{}),duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:720,height:1280,voiceId:job.voiceId,approved:false,...(media.review?{cinemaReview:media.review}:{})}});
+  await db("videos?id=eq."+job.id,"PATCH",{status:"ready",media_path:job.id+".mp4",metadata:{source:"chatgpt_directed",category:spec.visualMode==="stickman"?"Stickman":spec.visualMode==="seedance"?"Historias Seedance":spec.visualMode==="cinema"?"Cinema Engine":"Producción dirigida",visualMode:spec.visualMode||"illustration",...(spec.silent?{silent:true}:{}),duration:media.duration,bytes:media.bytes,sha256:media.sha256,width:media.width??720,height:media.height??1280,voiceId:job.voiceId,approved:false,...(media.review?{cinemaReview:media.review}:{})}});
   job.step="Video listo para revisión";await persist(job,"ready");job.state="ready";job.finished=Date.now();
  }catch(e){
   job.state="failed";job.step=safeErr(e);job.finished=Date.now();
