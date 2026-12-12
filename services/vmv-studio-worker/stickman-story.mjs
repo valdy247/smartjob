@@ -7,10 +7,10 @@ import {createHash} from "node:crypto";
 import path from "node:path";
 export const STORY_MARKER="VMV-SILENT-STORY-V1:";
 const BG=["bedroom","table","shop","path","cemetery","sunset","clinic","maternity","nursery","classroom","playground","familyroom"];
-const POSE=["stand","sit","walk","kneel","offer","lean","count","cradle","write","stack","hug"];
+const POSE=["stand","sit","walk","kneel","offer","lean","count","cradle","write","stack","hug","mouthwrite","footdraw","kick"];
 const MOOD=["sad","neutral","kind","tender","grief","hope","joy","focus"];
 const ROLE=["elder","seller","adult","mother","doctor","child"];
-const PROPS=["photo","flower","jar","coin","grave","bouquet","ultrasound","newborn","blocks","book","pencil","ball","drawing","backpack"];
+const PROPS=["photo","flower","jar","coin","grave","bouquet","ultrasound","newborn","blocks","book","pencil","ball","drawing","backpack","newbornNoArms","football","artpaper","notebook"];
 const clamp=(n,a=0,b=1)=>Math.max(a,Math.min(b,n));
 const ease=n=>{n=clamp(n);return n*n*(3-2*n)};
 const mix=(a,b,t)=>a+(b-a)*t;
@@ -32,7 +32,7 @@ export function validateStoryScene(o){
  const actors=o.actors.map(a=>{exact(a,["role","x","y","s","toX","toY","pose","next","at","mood","hand","after","face","tear","tilt","look","reach","seat","contact","moodTo","moodAt","tearAt","missingArm","pregnant","reachTo","reachAt"]);
   const x=num(a.x,-180,900,360),y=num(a.y,250,1450,950);
   const point=v=>{if(v===undefined)return null;if(!Array.isArray(v)||v.length!==2)throw Error("Objetivo de actuación inválido.");return [num(v[0],-180,900,360),num(v[1],0,1450,950)]};
-  return {role:en(a.role,ROLE,"elder"),x,y,s:num(a.s,.25,2.2,1),toX:num(a.toX,-180,900,x),toY:num(a.toY,250,1450,y),pose:en(a.pose,POSE,"stand"),next:en(a.next,POSE,a.pose||"stand"),at:num(a.at,.1,.95,.5),mood:en(a.mood,MOOD,"sad"),hand:en(a.hand,[...PROPS,"none"],"none"),after:en(a.after,[...PROPS,"none"],a.hand||"none"),face:en(a.face,[-1,1],1),tear:a.tear===true,tilt:num(a.tilt,-35,35,0),look:point(a.look),reach:point(a.reach),seat:point(a.seat),contact:point(a.contact),moodTo:en(a.moodTo,MOOD,a.mood||"sad"),moodAt:num(a.moodAt,0,1,.6),tearAt:num(a.tearAt,0,1,0),missingArm:en(a.missingArm,["none","left","right"],"none"),pregnant:a.pregnant===true,reachTo:point(a.reachTo),reachAt:num(a.reachAt,.1,.95,.5)};
+  return {role:en(a.role,ROLE,"elder"),x,y,s:num(a.s,.25,2.2,1),toX:num(a.toX,-180,900,x),toY:num(a.toY,250,1450,y),pose:en(a.pose,POSE,"stand"),next:en(a.next,POSE,a.pose||"stand"),at:num(a.at,.1,.95,.5),mood:en(a.mood,MOOD,"sad"),hand:en(a.hand,[...PROPS,"none"],"none"),after:en(a.after,[...PROPS,"none"],a.hand||"none"),face:en(a.face,[-1,1],1),tear:a.tear===true,tilt:num(a.tilt,-35,35,0),look:point(a.look),reach:point(a.reach),seat:point(a.seat),contact:point(a.contact),moodTo:en(a.moodTo,MOOD,a.mood||"sad"),moodAt:num(a.moodAt,0,1,.6),tearAt:num(a.tearAt,0,1,0),missingArm:en(a.missingArm,["none","left","right","both"],"none"),pregnant:a.pregnant===true,reachTo:point(a.reachTo),reachAt:num(a.reachAt,.1,.95,.5)};
  });
  const props=(o.props||[]).map(a=>{exact(a,["kind","x","y","s","toX","toY","from","until","turn","rot","fromActor","toActor"]);
   const x=num(a.x,-200,920,360),y=num(a.y,0,1420,800),from=num(a.from,0,1,0),until=num(a.until,0,1,1);if(!PROPS.includes(a.kind)||until<=from)throw Error("Objeto de escena inválido.");
@@ -43,7 +43,11 @@ export function validateStoryScene(o){
 }
 function flower(t){return line([[0,30],[-2,7],[0,-25]],"#627f65",4)+P("M0 12 Q-28 -7 -24 13 Q-12 24 0 12","#6d956f")+P("M-1 2 Q22 -18 22 0 Q10 10 -1 2","#769e74")+[0,1,2,3,4].map(i=>ellipse(Math.cos(i*Math.PI*2/5)*9,-29+Math.sin(i*Math.PI*2/5)*9,10,9,"#d96f80",ink,1)).join("")+ellipse(0,-29,5,5,"#f4ce78")}
 function photo(){return rect(-37,-29,74,58,"#f4e6c9",4,ink,2)+rect(-31,-23,62,42,"#b8c8ba",2)+ellipse(-14,-9,11,12,paper,ink,1.8)+ellipse(12,-9,11,12,paper,ink,1.8)+P("M1 -11 Q2 -26 15 -22 Q29 -20 23 -6 L19 -13 Q13 -11 7 -15Z","#6b4e56")+P("M-25 17 Q-25 3 -14 3 Q0 3 0 17Z","#718993")+P("M0 17 Q0 3 12 3 Q26 3 26 17Z","#bc7d8b")+line([[-18,-5],[-14,-2],[-10,-5]],ink,1.3)+line([[8,-5],[12,-2],[16,-5]],ink,1.3)+ellipse(-18,-11,1.4,2,ink)+ellipse(-10,-11,1.4,2,ink)+ellipse(8,-11,1.4,2,ink)+ellipse(16,-11,1.4,2,ink)}
-function prop(k,t){
+function prop(k,t,p=1){
+ if(k==="football")return ellipse(0,0,24,24,"#f6f2e6",ink,2.5)+P("M-8 -8 L8 -8 L13 6 L0 14 L-13 6Z","#48515b",ink,1)+line([[-8,-8],[-15,-19]],ink,1.5)+line([[8,-8],[15,-19]],ink,1.5)+line([[13,6],[23,10]],ink,1.5)+line([[-13,6],[-23,10]],ink,1.5)+line([[0,14],[0,24]],ink,1.5);
+ if(k==="notebook")return rect(-48,-22,96,44,"#f8f1df",3,ink,1.5)+line([[-36,-12],[35,-12]],"#9eb6c0",1)+line([[-36,0],[35,0]],"#9eb6c0",1)+line([[-36,12],[35,12]],"#9eb6c0",1)+P("M-30 -8 l4 -4 l4 7 l5 -6 M-11 -8 l4 5 l4 -8 M4 -9 l7 4 l3 -7","none","#62697a",1.7)+ (p>.4?P("M-30 4 l4 -5 l6 7 l6 -6 M-10 4 l7 -6 l4 7 M8 3 l8 -5","none","#62697a",1.7):"");
+ if(k==="artpaper"){let b=rect(-54,-34,108,68,"#faf2db",3,ink,1.5);if(p>.12)b+=ellipse(-19,-13,9,9,"#e2b29b",ink,1)+line([[-19,-3],[-19,17],[-28,27]],"#bb7e90",4)+line([[-19,2],[-34,12]],"#bb7e90",3);if(p>.35)b+=ellipse(18,-7,7,7,"#e2b29b",ink,1)+line([[18,0],[18,18],[10,27]],"#6395a8",4)+line([[18,18],[25,27]],"#6395a8",3);if(p>.57)b+=P("M-3 -17 C-16 -28 -24 -6 0 7 C24 -6 16 -28 3 -17Z","#cf7c90");return b;}
+ if(k==="newbornNoArms")return P("M-50 -8 Q-52 -35 -24 -35 Q15 -34 51 -2 Q55 20 37 34 Q-5 43 -41 20Z","#79a8b5",ink,3)+ellipse(-29,-13,26,26,paper,ink,3)+P("M-43 -35 Q-28 -46 -17 -34","none","#66525a",3)+line([[-40,-13],[-32,-11],[-26,-14]],ink,2)+line([[-18,-13],[-11,-11]],ink,2)+P("M-33 -3 Q-29 2 -24 -3","none",ink,2)+P("M-7 -10 Q7 -17 18 -8 L33 12 Q18 31 -5 16Z",paper,ink,2)+P("M-8 15 Q9 27 27 32 M12 -16 Q28 -2 44 16","none","#4d8193",2);
  if(k==="ultrasound")return rect(-46,-35,92,70,"#f5f0e8",4,ink,2)+rect(-39,-28,78,49,"#323d4b",2)+P("M-25 12 Q-17 -22 0 -20 Q19 -26 26 -10 Q30 7 10 11 Q-1 25 -15 11Z","#aebac7")+ellipse(11,-11,11,10,"#e1e1da")+P("M-11 -6 Q10 3 -9 14","none","#e1e1da",4)+line([[-33,27],[-4,27]],"#aab5c0",2);
  if(k==="newborn")return group(0,0,1,P("M-52 -8 Q-52 -34 -24 -35 Q15 -34 51 -2 Q55 20 37 34 Q-5 43 -41 20Z","#79a8b5",ink,3)+ellipse(-29,-13,26,26,paper,ink,3)+P("M-43 -35 Q-28 -46 -17 -34","none","#66525a",3)+line([[-40,-13],[-32,-11],[-26,-14]],ink,2)+line([[-18,-13],[-11,-11]],ink,2)+P("M-33 -3 Q-29 2 -24 -3","none",ink,2)+P("M-7 -8 Q10 -19 20 -6 L27 4","none",ink,9)+P("M-7 -8 Q10 -19 20 -6 L27 4","none",paper,6)+ellipse(28,4,6,6,paper,ink,1)+P("M-6 7 Q0 26 25 32 M8 -20 Q12 0 45 16","none","#4d8193",2),0);
  if(k==="blocks")return rect(-33,-24,30,28,"#e0ae69",3,ink,2)+rect(3,-14,31,28,"#7ca6b0",3,ink,2)+rect(-13,-56,30,28,"#bb7a8f",3,ink,2);
@@ -63,6 +67,9 @@ function prop(k,t){
 }
 // Rig coordinates relative to the character's feet. Poses are interpolated, not hard-swapped.
 const poses={
+ mouthwrite:{hip:[0,-87],chest:[22,-143],head:[55,-190],feet:[[-26,0],[35,0]],knees:[[-25,-47],[35,-47]],elbows:[[-20,-120],[50,-120]],hands:[[-20,-95],[55,-95]]},
+ footdraw:{hip:[-13,-27],chest:[-21,-100],head:[-12,-161],feet:[[-43,-1],[76,-1]],knees:[[-55,-24],[38,-22]],elbows:[[-40,-70],[25,-70]],hands:[[-45,-25],[35,-25]]},
+ kick:{hip:[-5,-103],chest:[-13,-173],head:[-18,-236],feet:[[-24,0],[67,-12]],knees:[[-25,-52],[25,-55]],elbows:[[-35,-135],[38,-135]],hands:[[-40,-100],[42,-100]]},
  cradle:{hip:[0,-91],chest:[-5,-166],head:[-1,-228],feet:[[-35,0],[38,0]],knees:[[-34,-42],[38,-42]],elbows:[[-48,-131],[53,-131]],hands:[[-24,-113],[42,-108]]},
  write:{hip:[0,-87],chest:[11,-153],head:[29,-213],feet:[[-23,0],[36,0]],knees:[[-23,-47],[36,-47]],elbows:[[-30,-111],[46,-133]],hands:[[-9,-89],[70,-114]]},
  stack:{hip:[-9,-48],chest:[9,-114],head:[26,-176],feet:[[-57,0],[51,0]],knees:[[-22,-8],[28,-34]],elbows:[[-22,-80],[48,-75]],hands:[[8,-43],[67,-38]]},
@@ -83,7 +90,7 @@ export function actorRig(a,t,p,scene){
  let x=mix(a.x,a.toX,u),y=mix(a.y,a.toY,u);
  const r=blend(rig(a.pose,t),rig(a.next,t),q);
  const hand=p>=a.at?a.after:a.hand;
- const seated=["sit","count","cradle","write"].includes(a.pose),nextSeated=["sit","count","cradle","write"].includes(a.next),sitWeight=seated?(nextSeated?1:1-q):nextSeated?q:0;
+ const seated=["sit","count","cradle","write","mouthwrite"].includes(a.pose),nextSeated=["sit","count","cradle","write","mouthwrite"].includes(a.next),sitWeight=seated?(nextSeated?1:1-q):nextSeated?q:0;
  const seat=a.seat||(scene?.bg==="bedroom"&&seated?[a.x,848]:scene?.bg==="table"&&seated?[a.x,858]:null);
  if(seat&&sitWeight>0){const sx=seat[0]-a.face*r.hip[0]*a.s,sy=seat[1]-r.hip[1]*a.s-9*a.s;x=mix(x,sx,sitWeight);y=mix(y,sy,sitWeight);}
  if(walk&&moving){
@@ -102,15 +109,18 @@ export function actorRig(a,t,p,scene){
  const activeHand=a.missingArm==="right"?0:1;
  if(a.reach){const rq=a.reachTo?ease((p-a.reachAt+.24)/.48):0,tar=a.reach.map((n,i)=>mix(n,a.reachTo?.[i]??n,rq)),reach=[(tar[0]-x)/(a.s*a.face),(tar[1]-y)/a.s],w=a.pose==="offer"?1-q*.5:a.next==="offer"?q:1;r.hands[activeHand]=r.hands[activeHand].map((n,i)=>mix(n,reach[i],w));}
  if(a.pose==="write"){r.hands[activeHand][0]+=Math.sin(t*7)*5;r.hands[activeHand][1]+=Math.sin(t*11)*2;}
- if(hand==="newborn"){const sway=Math.sin(t*1.8)*2.5;r.hands[0]=[-36,-112+sway];r.hands[1]=[44,-105+sway];r.head[0]+=Math.sin(t*.9)*2;r.head[1]+=Math.sin(t*1.8)*1.4;}
+ if(hand==="newborn"||hand==="newbornNoArms"){const sway=Math.sin(t*1.8)*2.5;r.hands[0]=[-36,-112+sway];r.hands[1]=[44,-105+sway];r.head[0]+=Math.sin(t*.9)*2;r.head[1]+=Math.sin(t*1.8)*1.4;}
  if(a.missingArm==="right"&&!a.reach&&hand!=="none")r.hands[0]=[...r.hands[1]];
+ if(a.pose==="mouthwrite"){r.head[0]+=Math.sin(t*5)*5;r.head[1]+=Math.sin(t*8)*1.3;r.chest[0]+=Math.sin(t*5)*1.8;}
+ if(a.pose==="footdraw"){r.feet[1]=[72+Math.sin(t*3.5)*12,-4+Math.sin(t*5)*3];r.head[0]+=Math.sin(t*2)*2;}
+ if(a.next==="kick"){const pulse=Math.max(0,1-Math.abs(p-.60)/.20);r.feet[1]=[mix(r.feet[1][0],76,ease(pulse)),mix(r.feet[1][1],-10,ease(pulse))];if(p>.8)r.feet[1]=[mix(r.feet[1][0],28,ease((p-.8)/.2)),mix(r.feet[1][1],0,ease((p-.8)/.2))];}
  for(let i=0;i<2;i++){
   const hip=[r.hip[0]+(i?6:-6),r.hip[1]],shoulder=[r.chest[0]+(i?15:-15),r.chest[1]+3];
   const bend=sitWeight>.5?(i?-1:1):(i?1:-1),leg=solveLimb(hip,r.feet[i],60,57,bend),arm=solveLimb(shoulder,r.hands[i],51,50,i?-1:1);
   r.knees[i]=leg.joint;r.feet[i]=leg.end;r.elbows[i]=arm.joint;r.hands[i]=arm.end;
  }
  const world=v=>[x+v[0]*a.s*a.face,y+v[1]*a.s];
- return {x,y,r,hand,activeHand,grip:world([r.hands[activeHand][0]+5,r.hands[activeHand][1]-5]),head:world(r.head)};
+ return {x,y,r,hand,activeHand,kickFoot:world([r.feet[1][0]+19,r.feet[1][1]]),grip:world([r.hands[activeHand][0]+5,r.hands[activeHand][1]-5]),head:world(r.head)};
 }
 const smoothstep=x=>ease(x);
 function character(a,t,p,scene,index){
@@ -119,12 +129,12 @@ function character(a,t,p,scene,index){
  let b=ellipse(0,4,58,11,"#26313b30");
  const seated=["sit","cradle","write","count"].includes(a.pose)&&["sit","cradle","write","count"].includes(a.next);
  let limbs="";
- for(let i=0;i<2;i++){const h=[r.hip[0]+(i?6:-6),r.hip[1]],k=r.knees[i],foot=r.feet[i];limbs+=line([h,k,foot],ink,child?13:15)+line([h,k,foot],"#596775",child?9:11)+ellipse(foot[0]+(i?5:-5),foot[1],17,8,"#4e4950",ink,2)+line([[foot[0]-8,foot[1]+4],[foot[0]+11,foot[1]+4]],"#a49da0",1.5);}
- for(let i=0;i<2;i++){if(a.missingArm===(i?"right":"left"))continue;limbs+=line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],ink,9)+line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],shirt,6)+ellipse(...r.hands[i],7,7,paper,ink,2)}
+ for(let i=0;i<2;i++){const h=[r.hip[0]+(i?6:-6),r.hip[1]],k=r.knees[i],foot=r.feet[i];limbs+=line([h,k,foot],ink,child?13:15)+line([h,k,foot],"#596775",child?9:11)+ellipse(foot[0]+(i?5:-5),foot[1],17,8,a.pose==="footdraw"&&i===1?paper:"#4e4950",ink,2)+line([[foot[0]-8,foot[1]+4],[foot[0]+11,foot[1]+4]],"#a49da0",1.5);}
+ for(let i=0;i<2;i++){if(a.missingArm==="both"||a.missingArm===(i?"right":"left"))continue;limbs+=line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],ink,9)+line([[r.chest[0]+(i?15:-15),r.chest[1]+3],r.elbows[i],r.hands[i]],shirt,6)+ellipse(...r.hands[i],7,7,paper,ink,2)}
  const [hx,hy]=r.hip,[cx,cy]=r.chest,[ex,ey]=r.head;
  limbs+=P("M"+f(cx-24)+" "+f(cy-7)+" Q"+f(cx)+" "+f(cy-18)+" "+f(cx+25)+" "+f(cy-7)+" L"+f(hx+23)+" "+f(hy+5)+" Q"+f(hx)+" "+f(hy+14)+" "+f(hx-23)+" "+f(hy+5)+"Z",shirt,ink,3);
  if(a.pregnant)limbs+=ellipse(cx+17,hy-15,35,34,shirt,ink,3);
- if(a.missingArm!=="none"){const side=a.missingArm==="left"?-1:1;limbs+=ellipse(cx+side*21,cy+8,7,10,shirt,ink,2);}
+ if(a.missingArm!=="none"){for(const side of a.missingArm==="both"?[-1,1]:[a.missingArm==="left"?-1:1])limbs+=ellipse(cx+side*21,cy+8,7,10,shirt,ink,2);}
  if(doctor)limbs+=line([[cx-17,cy+7],[cx,hy-9],[cx+17,cy+7]],"#8a9a9e",2)+rect(cx+8,cy+24,12,9,"#7b9eaa",1);
  if(old)limbs+=line([[cx-25,cy+1],[cx+26,cy+9]],"#c29879",11)+P("M"+f(cx+14)+" "+f(cy+7)+" l12 45 l-13 8 l-12 -48Z","#b77e69",ink,1);
  let face=ellipse(0,0,47,47,paper,ink,4);
@@ -138,12 +148,14 @@ function character(a,t,p,scene,index){
  if(old){face+=ellipse(-16,-1,12,10,"none","#807a76",2)+ellipse(16,-1,12,10,"none","#807a76",2)+line([[-4,-1],[4,-1]],"#807a76",2)}
  face+=P("M-12 19 Q0 "+f(28-18*sad)+" 12 19","none",ink,3);
  if(a.tear&&p>=a.tearAt){const d=((p-a.tearAt)*scene.seconds*.55)%1;face+=ellipse(24,9+d*23,3,5,"#92bdd3")}
+ if(a.pose==="mouthwrite")face+=line([[8,20],[33,48]],ink,5)+line([[8,20],[31,45]],"#e0b15a",3)+P("M31 45 L34 50 L28 46Z","#725f50");
  limbs+=group(ex,ey,1,face,a.tilt+Math.sin(t*1.4)*1.5);
- if(hand!=="none"&&!scene.props.some(o=>o.kind===hand&&(o.fromActor===index||o.toActor===index)&&p>=o.from&&p<=o.until)){
- if(hand==="newborn"){const center=[(r.hands[0][0]+r.hands[1][0])/2,(r.hands[0][1]+r.hands[1][1])/2-17];limbs+=group(center[0],center[1],.99,prop(hand,t),-10+Math.sin(t*1.8)*2);for(let i=0;i<2;i++)limbs+=ellipse(...r.hands[i],9,6,paper,ink,2);}
+ if(a.pose==="footdraw"){const foot=r.feet[1];limbs+=line([[foot[0]+7,foot[1]-1],[foot[0]+27,foot[1]+22]],ink,5)+line([[foot[0]+7,foot[1]-1],[foot[0]+25,foot[1]+20]],"#d17c8b",3)+ellipse(foot[0]+5,foot[1],8,5,paper,ink,1);}
+ if(a.missingArm!=="both"&&hand!=="none"&&!scene.props.some(o=>o.kind===hand&&(o.fromActor===index||o.toActor===index)&&p>=o.from&&p<=o.until)){
+ if(hand==="newborn"||hand==="newbornNoArms"){const center=[(r.hands[0][0]+r.hands[1][0])/2,(r.hands[0][1]+r.hands[1][1])/2-17];limbs+=group(center[0],center[1],.99,prop(hand,t),-10+Math.sin(t*1.8)*2);for(let i=0;i<2;i++)limbs+=ellipse(...r.hands[i],9,6,paper,ink,2);}
  else {const h=r.hands[activeHand];limbs+=group(h[0]+5,h[1]-5,["photo","ultrasound","drawing","book"].includes(hand)?.95:hand==="flower"?1.1:.65,prop(hand,t),hand==="photo"?-8:0);limbs+=ellipse(h[0],h[1],6,6,paper,ink,1.5);}
  }
- return group(x,y,a.s,b+'<g transform="scale('+a.face+' 1)">'+limbs+'</g>');
+ return group(x,y,a.s,b+'<g data-role="'+a.role+'" data-missing-arm="'+a.missingArm+'" transform="scale('+a.face+' 1)">'+limbs+'</g>');
 }
 function windowShape(x,y,w,h){return rect(x,y,w,h,"#b9c5c7",5,"#6f777b",5)+rect(x+8,y+8,w-16,h-16,"#9dabb9",3)+P("M"+(x+10)+" "+(y+h*.75)+" Q"+(x+w*.35)+" "+(y+h*.45)+" "+(x+w-10)+" "+(y+h*.68)+" L"+(x+w-10)+" "+(y+h-10)+" L"+(x+10)+" "+(y+h-10)+"Z","#778995")+line([[x+w/2,y+3],[x+w/2,y+h-3]],"#e2d8c8",7)+line([[x+3,y+h*.5],[x+w-3,y+h*.5]],"#e2d8c8",7)}
 function tree(x,y,s,t){return group(x,y,s,P("M-10 0 Q-14 -88 0 -156 Q8 -101 13 0Z","#766d6d")+line([[0,-100],[-47,-151]],"#766d6d",12)+line([[1,-115],[42,-162]],"#766d6d",10)+ellipse(-34,-161,62,54,"#899b91")+ellipse(25,-176,68,65,"#7f9289")+ellipse(2,-204,63,55,"#97a69a"),Math.sin(t*.6)*.8)}
@@ -152,7 +164,7 @@ function familyBackground(s,t,p){
  let b=rect(0,0,720,1280,outdoor?"url(#sky)":hospital?"url(#hospitalWall)":"url(#homeWall)");
  if(outdoor){
   b+=ellipse(568,225,65,65,"#f4d291")+P("M0 640 Q185 492 360 645 Q550 505 720 600 L720 1280 L0 1280Z","#9eb6a1")+tree(88,710,1.4,t)+tree(625,735,1.2,t)+P("M0 915 Q380 830 720 925 L720 1280 L0 1280Z","#b1ad92");
-  b+=line([[440,848],[528,480],[610,848]],"#6d8790",15)+line([[528,480],[686,480]],"#6d8790",15)+line([[600,489],[600,720]],"#786e69",4)+line([[650,489],[650,720]],"#786e69",4)+rect(585,719,80,12,"#bb8d73",5);
+  b+=P("M0 1030 Q380 1010 720 1030 L720 1280 L0 1280Z","#95ad92")+line([[0,1085],[720,1085]],"#e0e5d2",3)+line([[500,1040],[500,915],[690,915],[690,1040]],"#f5edda",7)+line([[500,915],[540,945],[690,945]],"#f5edda",3)+line([[540,945],[540,1040]],"#d9dfcf",2)+line([[440,848],[528,480],[610,848]],"#6d8790",15)+line([[528,480],[686,480]],"#6d8790",15)+line([[600,489],[600,720]],"#786e69",4)+line([[650,489],[650,720]],"#786e69",4)+rect(585,719,80,12,"#bb8d73",5);
   return b;
  }
  b+=rect(0,730,720,550,hospital?"#a9bac2":"#ac9787")+rect(0,720,720,13,hospital?"#89a5b0":"#b49c89");
@@ -211,7 +223,7 @@ export function storyFrame(s,t,hd=false){
  let out='<svg xmlns="http://www.w3.org/2000/svg" width="'+(hd?1080:720)+'" height="'+(hd?1920:1280)+'" viewBox="'+view+'"><defs><linearGradient id="hospitalWall" x2="0" y2="1"><stop stop-color="#f1f5ef"/><stop offset="1" stop-color="#a8c1ce"/></linearGradient><linearGradient id="homeWall" x2="0" y2="1"><stop stop-color="#f5e9d4"/><stop offset="1" stop-color="#cdb4a1"/></linearGradient><linearGradient id="room" x2="0" y2="1"><stop stop-color="#d9d4c9"/><stop offset="1" stop-color="#b6aa9f"/></linearGradient><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#8196a9"/><stop offset=".8" stop-color="#d2d4c9"/></linearGradient><linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#7b8da4"/><stop offset=".48" stop-color="#e3bd9a"/><stop offset="1" stop-color="#c2a99c"/></linearGradient><radialGradient id="v"><stop offset=".6" stop-color="#26313b" stop-opacity="0"/><stop offset="1" stop-color="#26313b" stop-opacity=".25"/></radialGradient></defs>';
  out+=background(s,t,p);
  const rigs=s.actors.map(a=>actorRig(a,t,p,s));
- const items=[...s.actors.map((a,i)=>({y:rigs[i].y,body:character(a,t,p,s,i)})),...s.props.filter(a=>p>=a.from&&p<=a.until).map(a=>{const m=ease((p-a.from)/((a.until-a.from)*a.turn)),start=a.fromActor===null?[a.x,a.y]:rigs[a.fromActor].grip,end=a.toActor===null?[a.toX,a.toY]:rigs[a.toActor].grip;return {y:Math.max(a.fromActor===null?0:rigs[a.fromActor].y,a.toActor===null?0:rigs[a.toActor].y,mix(start[1],end[1],m))+1,body:group(mix(start[0],end[0],m),mix(start[1],end[1],m),a.s,prop(a.kind,t),a.rot)}})];
+ const items=[...s.actors.map((a,i)=>({y:rigs[i].y,body:character(a,t,p,s,i)})),...s.props.filter(a=>p>=a.from&&p<=a.until).map(a=>{if(a.kind==="football"&&a.fromActor!==null){const release=.60,hit=actorRig(s.actors[a.fromActor],release*s.seconds,release,s).kickFoot,m=ease((p-release)/(1-release)),xx=mix(hit[0]+25*a.s,a.toX,m),yy=mix(hit[1],a.toY,m)-Math.sin(m*Math.PI)*45;return {y:yy+80,body:group(xx,yy,a.s,prop(a.kind,t),m*540)};}const m=ease((p-a.from)/((a.until-a.from)*a.turn)),start=a.fromActor===null?[a.x,a.y]:rigs[a.fromActor].grip,end=a.toActor===null?[a.toX,a.toY]:rigs[a.toActor].grip;return {y:Math.max(a.fromActor===null?0:rigs[a.fromActor].y,a.toActor===null?0:rigs[a.toActor].y,mix(start[1],end[1],m))+1,body:group(mix(start[0],end[0],m),mix(start[1],end[1],m),a.s,prop(a.kind,t,p),a.rot)}})];
  for(const a of items.sort((a,b)=>a.y-b.y))out+=a.body;
  if(s.rain){for(let i=0;i<65;i++){const x=(i*103.7+t*54)%760-20,y=(i*211.3+t*390)%1320-40;out+=line([[x,y],[x-11,y+35]],"#e0ebf4a0",1.8)}}
  out+=rect(0,0,720,1280,"url(#v)");
