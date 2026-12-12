@@ -1,14 +1,13 @@
 # Commercial beta — isolated staging, not enabled
-The legacy single-owner MCP and its data stay private. This directory introduces an isolated commercial schema and validation contract. Nothing in this commit exposes the schema or connects it to a live worker.
-## Gates
-1. Apply schema.sql only on a verified isolated staging database. Test service-role access, two auth users, quotas, duplicate requests, simultaneous claims, stale leases, reserve/refund and isolation. No default public grants; RLS is enabled with no browser policies.
-2. Integrate Supabase Auth/OAuth 2.1 or an audited authorization server; validate issuer, audience, expiry, client and subject. Use verified subject for all reads and writes. Separate public client from owner routes; add revoke/deletion.
-3. Connect Stripe test-mode checkout, portal, signed webhooks and idempotent credit grants. Never take plan, amount or balance from clients. Finalize prices and provider cost ceilings before enabling a catalog entry. Reconcile payment failures, cancellations and disputes. Web-only commerce; no upsells through MCP.
-4. Implement worker that claims jobs using claim(), renews leases, validates engine-specific specs, renders into per-user private storage, verifies output then settles. Paid ambiguous failure -> review_required. Add cancellation and reconciliation. Do not retry provider side effects blindly.
-5. Integrate account/profile, capabilities, draft/quote, explicit approved generation, status, signed download and library tools via separate MCP endpoint. Read-only profile tool. Test both standard MCP Apps bridge and ChatGPT mobile/desktop. All capabilities disabled until proved.
-6. Approve quality using reference videos, visual inspection and measurable output checks, then private beta before official plugin review.
-7. Remove admin-only controls from public navigation, not only CSS; guard all admin routes on server. No existing private assets copied into commercial storage without explicit migration.
-## Local contract tests
-node --test commercial/contract.test.mjs
-## Proposed defaults
-One silent free video per UTC day, no paid provider calls. Global cap of 20 jobs/day and zero paid budget. All rendering disabled until staging validation. Plan/prices not decided.
+The private owner MCP stays unchanged. Follow launch-plan.md for gates and storage-runbook.md. schema.sql + schema-002.sql + schema-003.sql are candidate migration sources for an isolated test project, never production without verification. Contracts, tool dispatcher, signed quotes, support, social approval, Paddle validators and capacity logic are not a deployed service.
+## Authentication decision
+Prefer Supabase OAuth 2.1 (official discovery/DCR/PKCE) if it can issue resource-bound access tokens and client-specific permissions with a verified active session. Verify against ChatGPT host before committing; provider default claims alone are not sufficient. Build consent UI, allowlisted registered clients or validated DCR, resource audience, revocation, consent and user provisioning. auth-contract.mjs is a fail-closed adapter, not an OAuth implementation. See https://supabase.com/docs/guides/auth/oauth-server/mcp-authentication and https://developers.openai.com/plugins/build/auth.
+## Next blocking work
+- Provision dedicated staging, apply/test migrations, RLS, auth and private storage. Implement actual HTTP/MCP transport with tool descriptors/resources and per-request verified session; ensure no legacy route is exposed.
+- Wire worker with actual supported engine-specific validation, claim/renew/render/probe/upload/finish_verified, cancellation and reconciliation. No automatic paid re-generation.
+- Implement Paddle sandbox checkout, webhook receiver and independent API verification, membership lifecycle, adjustment/refund/dispute reconciliation, portal and price/cost calibration. Do not activate real billing.
+- Register support UI resource and implement staff queue/replies, web customer auth and session management. Add pagination, privacy/data deletion and notification.
+- Implement Google and Meta OAuth separately, encrypted grants and safe dispatch with actual API quota counters, approval/audit and required platform disclosures. No upload/scheduling until approvals.
+- Verify CI, dependency builds, SQL integration, mobile/desktop and end-to-end. Current CI failures are not resolved.
+## Tests
+node --test commercial/*.test.mjs
