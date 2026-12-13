@@ -11,5 +11,6 @@ COPY commercial/cinema/*.mjs ./cinema/
 RUN node build-progress-widget.mjs && node --check viral.mjs && node --check chatgpt-mcp.mjs && node --test visual-puzzle.test.mjs directed-checkpoints.test.mjs directed-render.test.mjs stickman-vector.test.mjs stickman-story.test.mjs progress-widget.test.mjs gpt-plan-draft.test.mjs facebook-insights.test.mjs seedance-directed.test.mjs cinema-pilot.test.mjs youtube-connector.test.mjs
 RUN node --check viral-only.mjs && node --check queue-worker.mjs && node --test queue.test.mjs cinema-owner-widget.test.mjs cinema/*.test.mjs
 RUN node --check vmv-lipsync-couple.mjs && node vmv-lipsync-couple.mjs --self-test
+RUN node --check vmv-lipsync-layered.mjs && node vmv-lipsync-layered.mjs --self-test
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
