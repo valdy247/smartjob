@@ -1,0 +1,14 @@
+import test from "node:test";import assert from "node:assert/strict";
+import {checkClaim,createBroker,processOne,storageOrigin} from "./queue-core.mjs";
+const uuid=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+const path=[uuid(1),uuid(2),uuid(3)].join("/")+".mp4";
+const j={user_id:uuid(1),job_id:uuid(2),lease_id:uuid(3),request_id:uuid(4),style:"stickman-15",title:"Test",attempt:1,draft:{title:"Test",requestId:uuid(4)},media_path:path,upload_url:storageOrigin+"/storage/v1/object/upload/sign/vmv-customer-videos/"+path+"?token=test"};
+function setup(overrides={}){
+ const calls=[];const deps={broker:async(action,args)=>{calls.push([action,args]);return action==="claim"?{job:j}:action==="settle"?{state:args.success?"ready":"failed"}:{};},validate:()=>{},render:async()=>({file:"/tmp/test.mp4",bytes:30000,duration:15,cleanup:async()=>calls.push(["cleanup"])}),upload:async()=>calls.push(["upload"]),sleep:async()=>{},...overrides};return {calls,deps};
+}
+test("claim rejects foreign storage, wrong path, mismatched draft, invalid lease",()=>{for(const x of [{...j,upload_url:j.upload_url.replace(storageOrigin,"https://evil.example")},{...j,media_path:"bad"},{...j,draft:{...j.draft,requestId:uuid(5)}},{...j,attempt:4}])assert.throws(()=>checkClaim(x));assert.equal(checkClaim(j),j);});
+test("successful render uploads before capture and cleans temporary media",async()=>{const {calls,deps}=setup();assert.equal(await processOne(deps),"ready");assert.deepEqual(calls.map(x=>x[0]),["expire","claim","upload","settle","cleanup"]);assert.equal(calls[3][1].success,true);});
+test("invalid draft returns credits without rendering",async()=>{const {calls,deps}=setup({validate:()=>{throw Error()},render:async()=>assert.fail()});assert.equal(await processOne(deps),"failed");assert.equal(calls.at(-1)[1].success,false);});
+test("render outage leaves reservation for bounded lease recovery",async()=>{const {calls,deps}=setup({render:async()=>{throw Error()}});assert.equal(await processOne(deps),"retry");assert.deepEqual(calls.map(x=>x[0]),["expire","claim"]);});
+test("ambiguous upload asks only for verified success; never releases on uncertain capture",async()=>{let count=0;const {deps}=setup({upload:async()=>{throw Error()},broker:async(action,args)=>{if(action==="claim")return {job:j};if(action==="settle"){assert.equal(args.success,true);count++;throw Error();}return {};}});assert.equal(await processOne(deps),"retry");assert.equal(count,3);});
+test("broker never follows redirects or uses arbitrary origin",async()=>{const b=createBroker({secret:"x".repeat(43),fetcher:async(url,o)=>{assert.equal(url,"https://viral.valdyweb.com/api/commercial-worker");assert.equal(o.redirect,"error");assert.equal(o.headers.Authorization,"Bearer "+"x".repeat(43));return {ok:true,json:async()=>({job:null})};}});assert.deepEqual(await b("claim"),{job:null});});
