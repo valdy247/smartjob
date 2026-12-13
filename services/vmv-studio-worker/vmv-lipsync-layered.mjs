@@ -62,7 +62,7 @@ function sceneSvg(t,states,camera="wide"){
   const arm=(side,raise)=>{
    const sx=side*61,angle=fmt(side*(raise?(-13-energy*16-accent*11):7)+Math.sin(t*2.4+k+side)*1.5);
    const elbow=fmt(raise?side*(-49-accent*21):side*23);
-   return `<g transform="translate(${sx} 112) rotate(${angle})"><path d="M-17-6Q0-18 18-6L22 55Q0 68-22 55Z" fill="${p.dark}" stroke="#51454b" stroke-width="2.5"/><path d="M-12 54L-10 83Q0 94 12 83L12 54Z" fill="${p.skin}" stroke="#6f4a43" stroke-width="2"/><g transform="translate(0 82) rotate(${elbow})"><path d="M-11-5L-12 61Q0 71 12 61L11-5Z" fill="${p.skin}" stroke="#6f4a43" stroke-width="2"/>${hand(0,67)}</g></g>`;
+   return `<g transform="translate(${sx} 112) rotate(${angle})"><path d="M-17-6Q0-18 18-6L22 55Q0 68-22 55Z" fill="${p.dark}" stroke="#51454b" stroke-width="2.5"/><path d="M-12 54L-10 83Q0 94 12 83L12 54Z" fill="${p.skin}" stroke="#6f4a43" stroke-width="2"/><g transform="translate(0 82) rotate(${elbow})"><path d="M-11-5L-12 61Q0 71 12 61L11-5Z" fill="${p.skin}" stroke="#6f4a43" stroke-width="2"/>${hand(0,67)}${!female&&side===-1&&raise?bill:""}</g></g>`;
   };
   const raiseLeft=active&&!female&&t>4.28,raiseRight=active&&female;
   const bill=active&&!female&&t>5.05?`<g transform="translate(0 62) rotate(-10)"><rect x="-27" y="-13" width="54" height="26" rx="3" fill="#c4db9d" stroke="#50765a" stroke-width="2"/><rect x="-21" y="-8" width="42" height="16" rx="2" fill="none" stroke="#72936b"/><circle r="7" fill="#8eac77"/><path d="M-16-4V4M16-4V4" stroke="#50765a" stroke-width="2"/></g>`:"";
@@ -79,7 +79,7 @@ function sceneSvg(t,states,camera="wide"){
    <rect x="-23" y="53" width="46" height="48" rx="15" fill="${p.shade}" stroke="#6f4a43" stroke-width="2"/>
    ${female?`<path d="M-37 88Q0 122 37 88" fill="none" stroke="#f9ccaa" stroke-width="5"/><path d="M-24 102Q0 131 24 102" stroke="#edc66f" stroke-width="2.5" fill="none"/><circle cy="125" r="5" fill="#f4d074"/>`:`<path d="M-40 88L-9 109L-26 123L-48 100M40 88L9 109L26 123L48 100" fill="#4598a8" stroke="${p.dark}" stroke-width="2.5"/><path d="M0 108V264" stroke="${p.dark}" stroke-width="2.5"/><g fill="#ebdcc5"><circle cy="134" r="3"/><circle cy="164" r="3"/><circle cy="194" r="3"/><circle cy="224" r="3"/></g>`}
    ${arm(-1,raiseLeft)}${arm(1,raiseRight)}
-   ${bill?`<g transform="translate(-86 224) rotate(-18)">${bill}</g>`:""}
+   
    <g id="head-${k}" transform="translate(0 1) rotate(${headAngle} 0 68)">
    ${female?headHair:""}<ellipse cx="-77" cy="4" rx="15" ry="23" fill="${p.skin}" stroke="#67443e" stroke-width="3"/><ellipse cx="77" cy="4" rx="15" ry="23" fill="${p.skin}" stroke="#67443e" stroke-width="3"/>
    <path d="M-76-38Q-72-82 0-84Q72-82 76-38L77 13Q73 62 36 78Q0 93-36 78Q-73 62-77 13Z" fill="${p.skin}" stroke="#67443e" stroke-width="3.4"/>
@@ -91,7 +91,7 @@ function sceneSvg(t,states,camera="wide"){
    ${mouth}
    </g></g></g>`;
  }
- const view=camera==="left"?"0 245 495 880":camera==="right"?"225 245 495 880":"0 0 720 1280";
+ const view=camera==="left"?"0 290 405 720":camera==="right"?"315 290 405 720":"0 0 720 1280";
  return `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280" viewBox="${view}">${defs}${bg}${actor(0,states[0])}${actor(1,states[1])}<g id="foreground"><path d="M0 1154Q360 1111 720 1154V1280H0Z" fill="#a76c50"/><path d="M0 1155Q360 1114 720 1155" fill="none" stroke="#d9a77e" stroke-width="5"/><ellipse cx="360" cy="1192" rx="109" ry="30" fill="#eed3a6" opacity=".9"/><ellipse cx="360" cy="1188" rx="48" ry="18" fill="#c68166"/><path d="M330 1188Q337 1159 360 1173Q383 1159 390 1188Q360 1206 330 1188Z" fill="#f0a378"/></g></svg>`;
 }
 function shapeAt(cues,t){return cues.find(c=>t>=c.start&&t<c.end)?.value||'X'}
