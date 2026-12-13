@@ -1,8 +1,8 @@
 import {setTimeout as delay} from "node:timers/promises";
 const uuid=v=>typeof v==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
 export const storageOrigin="https://zlcvigvvluvxdwmofmnw.supabase.co";
-export function checkClaim(j){
- if(!j||![j.job_id,j.user_id,j.request_id,j.lease_id].every(uuid)||j.style!=="stickman-15"||!Number.isInteger(j.attempt)||j.attempt<1||j.attempt>3||typeof j.title!=="string"||j.draft?.requestId!==j.request_id||j.draft?.title?.trim()!==j.title)throw Error("invalid_claim");
+export function checkClaim(j,{allowCinema=false}={}){
+ if(!j||![j.job_id,j.user_id,j.request_id,j.lease_id].every(uuid)||(j.style!=="stickman-15"&&!(allowCinema&&j.style==="cinema-dialogue"&&j.attempt===1&&j.draft?.visualMode==="cinema"))||!Number.isInteger(j.attempt)||j.attempt<1||j.attempt>3||typeof j.title!=="string"||j.draft?.requestId!==j.request_id||j.draft?.title?.trim()!==j.title)throw Error("invalid_claim");
  const path=j.user_id+"/"+j.job_id+"/"+j.lease_id+".mp4";
  if(j.media_path!==path||typeof j.upload_url!=="string")throw Error("invalid_claim");
  const u=new URL(j.upload_url);
@@ -17,22 +17,24 @@ export function createBroker({secret,bypass,fetcher=fetch}){
   return await res.json();
  };
 }
-export async function processOne({broker,validate,render,upload,sleep=delay}){
+export async function processOne({broker,validate,render,upload,renderCinema,cinemaEnabled=false,sleep=delay}){
  await broker("expire");
- const raw=await broker("claim");
+ let raw=await broker("claim");
+ if(raw.job===null&&cinemaEnabled===true&&typeof renderCinema==="function")raw=await broker("claim_cinema");
  if(raw.job===null)return "idle";
- let j;try{j=checkClaim(raw.job);}catch{return "invalid_claim";}
+ let j;try{j=checkClaim(raw.job,{allowCinema:cinemaEnabled===true&&typeof renderCinema==="function"});}catch{return "invalid_claim";}
+ const cinema=j.style==="cinema-dialogue";
  const settle=async success=>{
   for(let i=0;i<3;i++){try{const r=await broker("settle",{job_id:j.job_id,lease_id:j.lease_id,success});if(r.state===(success?"ready":"failed"))return true;}catch{}if(i<2)await sleep(1000*(i+1));}
   return false;
  };
- try{validate(j.draft);}catch{return await settle(false)?"failed":"retry";}
+ if(!cinema){try{validate(j.draft);}catch{return await settle(false)?"failed":"retry";}}
  let artifact;
  try{
-  artifact=await render(j.draft);
-  if(!artifact||typeof artifact.file!=="string"||artifact.bytes<25000||artifact.bytes>50*1024*1024||Math.abs(artifact.duration-15)>.1)throw Error("invalid_render");
+  artifact=cinema?await renderCinema(j):await render(j.draft);
+  if(!artifact||typeof artifact.file!=="string"||!Number.isInteger(artifact.bytes)||artifact.bytes<25000||artifact.bytes>50*1024*1024||!Number.isFinite(artifact.duration)||(cinema?(artifact.duration<7.5||artifact.duration>12.5||artifact.review?.dialoguePass!==true):Math.abs(artifact.duration-15)>.1))throw Error("invalid_render");
   // An uncertain upload can still have succeeded. Only the database can confirm the object and settle.
   try{await upload(j.upload_url,artifact);}catch{}
   return await settle(true)?"ready":"retry";
- }catch{return "retry";}finally{if(artifact?.cleanup)await artifact.cleanup().catch(()=>{});}
+ }catch{return cinema?(await settle(false)?"failed":"retry"):"retry";}finally{if(artifact?.cleanup)await artifact.cleanup().catch(()=>{});}
 }

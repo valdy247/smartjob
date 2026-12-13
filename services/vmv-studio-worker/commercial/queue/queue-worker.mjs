@@ -5,6 +5,7 @@ import {spawn} from "node:child_process";
 import {setTimeout as delay} from "node:timers/promises";
 import {validateBetaDraft} from "./beta-core.mjs";
 import {createBroker,processOne} from "./queue-core.mjs";
+import {cinemaRuntimeEnabled,executeCinema} from "./cinema/cinema-runtime.mjs";
 
 async function render(draft){
  const dir=await mkdtemp(path.join(tmpdir(),"vmv-commercial-"));
@@ -26,7 +27,17 @@ async function upload(url,artifact){
  const res=await fetch(url,{method:"PUT",headers:{"Content-Type":"video/mp4","x-upsert":"false"},body:data,redirect:"error",signal:AbortSignal.timeout(120000)});
  if(!res.ok)throw Error("upload failed");
 }
+async function renderCinema(claim,broker){
+ const dir=await mkdtemp(path.join(tmpdir(),"vmv-commercial-cinema-"));
+ try{
+  const result=await executeCinema({claim,dir,broker});
+  const file=path.join(dir,"directed.mp4");
+  const s=await stat(file);
+  if(result.video!==file||!s.isFile()||s.size!==result.bytes)throw Error("cinema_invalid_file");
+  return {file,bytes:s.size,duration:result.duration,review:result.review,cleanup:()=>rm(dir,{recursive:true,force:true})};
+ }catch(e){await rm(dir,{recursive:true,force:true}).catch(()=>{});throw e;}
+}
 export function queueTick(){
  const broker=createBroker({secret:process.env.VMV_WORKER_TOKEN,bypass:process.env.VMV_WORKER_VERCEL_BYPASS});
- return processOne({broker,validate:validateBetaDraft,render,upload});
+ return processOne({broker,validate:validateBetaDraft,render,upload,cinemaEnabled:cinemaRuntimeEnabled(),renderCinema:claim=>renderCinema(claim,broker)});
 }
