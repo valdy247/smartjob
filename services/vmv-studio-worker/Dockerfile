@@ -14,5 +14,6 @@ RUN node --check vmv-lipsync-couple.mjs && node vmv-lipsync-couple.mjs --self-te
 RUN node --check vmv-lipsync-layered.mjs && node vmv-lipsync-layered.mjs --self-test
 RUN node --check vmv-animation-v5.mjs && node vmv-animation-v5.mjs --self-test
 RUN node --check vmv-animation-v6.mjs && node vmv-animation-v6.mjs --self-test
+RUN node --test private-mp4.test.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
