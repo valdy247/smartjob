@@ -1,0 +1,9 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {cinemaBrokerCapabilities,referenceUrl} from "./cinema-broker.mjs";
+const id=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+const key=[id(1),id(2),id(3),"dialogue.mp3"].join("/");
+const url=read=>"https://zlcvigvvluvxdwmofmnw.supabase.co/storage/v1/object/"+(read?"sign/":"upload/sign/")+"vmv-customer-cinema-refs/"+key+"?token=fixture";
+test("reference capability uploads only signed exact object then requests signed read",async()=>{const calls=[];const c=cinemaBrokerCapabilities({broker:async(a,args)=>{calls.push(a);assert.deepEqual(args,{user_id:id(1),job_id:id(2),lease_id:id(3),name:"dialogue.mp3"});return {url:url(a==="cinema_ref_read")};},fetcher:async(u,o)=>{assert.equal(u,url(false));assert.equal(o.method,"PUT");assert.equal(o.redirect,"error");assert.equal(o.headers["x-upsert"],"false");return {ok:true};}});assert.equal(await c.store.put(key,Buffer.alloc(1000),"audio/mpeg"),url(true));assert.deepEqual(calls,["cinema_ref_upload","cinema_ref_read"]);});
+test("rejects wrong origin, path, duplicate token and MIME",async()=>{for(const v of [url(false).replace("zlcvigvvluvxdwmofmnw.supabase.co","example.com"),url(false).replace(id(1),id(9)),url(false)+"&token=other"])assert.throws(()=>referenceUrl(v,key,false));const c=cinemaBrokerCapabilities({broker:async()=>assert.fail()});await assert.rejects(c.store.put(key,Buffer.alloc(1000),"image/jpeg"));});
+test("paid authorization has fixed identity and never sends amount",async()=>{const c=cinemaBrokerCapabilities({broker:async(a,b)=>{assert.equal(a,"authorize_cinema_stage");assert.deepEqual(b,{job_id:id(2),user_id:id(1),lease_id:id(3),stage:"video",seconds:10});return {allowed:true};}});assert.deepEqual(await c.authorizePaid({jobId:id(2),userId:id(1),leaseId:id(3),stage:"video",metadata:{seconds:10,amount:999}}),{allowed:true});});
