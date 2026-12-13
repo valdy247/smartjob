@@ -51,8 +51,9 @@ export function dialogueMatch(expected,actual){
  return Math.max(0,1-row[b.length]/Math.max(a.length,b.length));
 }
 export async function renderCinemaPilot(spec,dir,deps){
- const {paidFetch,fluxImage,command,duration,progress,reserveCall,jobId,reusableCinemaRefs}=deps;
- const refs=await privateRefs();
+ const {paidFetch,fluxImage,command,duration,progress,reserveCall,jobId,reusableCinemaRefs,referenceStore}=deps;
+ // Existing owner callers retain their original private storage. Commercial callers must supply a tenant-scoped store.
+ const refs=referenceStore??await privateRefs();
  progress("Escena 1/1: preparando voces del diálogo");
  const response=await paidFetch("https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({inputs:spec.dialogue.map(d=>({text:d.text,voice_id:spec.characters[d.speaker].voiceId})),model_id:"eleven_v3",language_code:"es"}),signal:AbortSignal.timeout(120000)});
  if(!response.ok)throw Error("Cinema: ElevenLabs diálogo no disponible ("+response.status+").");
