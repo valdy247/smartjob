@@ -22,5 +22,6 @@ RUN node --check vmv-stickman-bedroom.mjs && node vmv-stickman-bedroom.mjs --sel
 RUN node --check viral-only.mjs && node --check viral.mjs && node --test studio-progress.test.mjs
 RUN node --check vmv-stickman-study.mjs && node vmv-stickman-study.mjs --self-test
 RUN node --check vmv-stickman-patio.mjs && node vmv-stickman-patio.mjs --self-test
+RUN node --check vmv-stickman-bedroom-v2.mjs && node vmv-stickman-bedroom-v2.mjs --self-test
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]

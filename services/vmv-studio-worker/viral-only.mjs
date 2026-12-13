@@ -19,11 +19,11 @@ server.listen(Number(process.env.PORT||10000),"0.0.0.0");
 async function loop(){while(!stopping){if(!tryCommercialSlot()){await delay(5000);continue;}let result="unavailable";try{result=await queueTick();}catch{}finally{releaseCommercialSlot();}console.log("queue_tick",result);if(!stopping)await delay(result==="idle"?5000:result==="unavailable"?10000:1000);}}
 // Fixed private production batch: original audio only, sequential CPU slot, idempotent per story. No public route.
 async function runStudioBatch(){
- const request="couple-stickman-patio-01";
+ const request="couple-stickman-bedroom-v2-01";
  if(process.env.VMV_LIPSYNC_COUPLE_PILOT!==request)return;
- const list=[["El divorcio - Terraza Stickman","693e4c4b-ee18-4ace-8606-1d6b13eee313"]];
+ const list=[["La infidelidad - Gestos naturales","35d5c828-0927-4ea6-96f5-53a3f2852f6b"]];
  const {spawn}=await import("node:child_process");const {fileURLToPath}=await import("node:url");
- const script=fileURLToPath(new URL("./vmv-stickman-patio.mjs",import.meta.url));
+ const script=fileURLToPath(new URL("./vmv-stickman-bedroom-v2.mjs",import.meta.url));
  console.log("studio_queue_active",JSON.stringify(list.map(([title,source],index)=>({title,source,position:index+1,state:"queued"}))));
  startStudioBatch(request,list);
  const outcomes=[];
@@ -47,7 +47,7 @@ async function runStudioBatch(){
  }
  console.log("studio_queue_finished",JSON.stringify(outcomes));
 }
-if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="couple-stickman-patio-01")void runStudioBatch();
+if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="couple-stickman-bedroom-v2-01")void runStudioBatch();
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
