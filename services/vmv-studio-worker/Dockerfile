@@ -5,6 +5,10 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 COPY *.mjs ./
+COPY commercial/beta/beta-core.mjs ./
+COPY commercial/queue/queue-core.mjs commercial/queue/queue-render.mjs commercial/queue/queue-worker.mjs commercial/queue/queue.test.mjs ./
+COPY commercial/cinema/*.mjs ./cinema/
 RUN node build-progress-widget.mjs && node --check viral.mjs && node --check chatgpt-mcp.mjs && node --test visual-puzzle.test.mjs directed-checkpoints.test.mjs directed-render.test.mjs stickman-vector.test.mjs stickman-story.test.mjs progress-widget.test.mjs gpt-plan-draft.test.mjs facebook-insights.test.mjs seedance-directed.test.mjs cinema-pilot.test.mjs youtube-connector.test.mjs
+RUN node --check viral-only.mjs && node --check queue-worker.mjs && node --test queue.test.mjs cinema/cinema-contract.test.mjs cinema/cinema-broker.test.mjs cinema/cinema-runtime.test.mjs
 ENV NODE_ENV=production
-CMD ["node", "worker.mjs"]
+CMD ["node", "viral-only.mjs"]

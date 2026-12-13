@@ -1,0 +1,11 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {cinemaIdentity,cinemaReferenceStore,renderCommercialCinema} from "./cinema-contract.mjs";
+const id=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+const claim={user_id:id(1),job_id:id(2),request_id:id(3),lease_id:id(4),title:"Couple",style:"cinema-dialogue",attempt:1,draft:{requestId:id(3),title:"Couple",visualMode:"cinema"}};
+test("rejects automatic paid retry and mismatched identity",()=>{assert.throws(()=>cinemaIdentity({...claim,attempt:2}));assert.throws(()=>cinemaIdentity({...claim,draft:{...claim.draft,requestId:id(8)}}));});
+test("reference capability scopes exact key and disallows reuse",async()=>{let key;const s=cinemaReferenceStore(cinemaIdentity(claim),{put:async k=>{key=k;return "signed";}});assert.equal(await s.sign("other"),null);assert.equal(await s.put(id(2)+"/dialogue.mp3",Buffer.alloc(1000),"audio/mpeg"),"signed");assert.equal(key,id(1)+"/"+id(2)+"/"+id(4)+"/dialogue.mp3");await assert.rejects(()=>s.put(id(2)+"/../dialogue.mp3",Buffer.alloc(1000),"audio/mpeg"));});
+const fixture=(overrides={})=>({claim,dir:"/tmp/test",validate:d=>d,render:async(_s,_d,deps)=>deps.paidFetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST"}),store:{put:async()=>""},authorizePaid:async()=>({allowed:true}),paidFetch:async()=>42,fluxImage:async()=>null,command:async()=>null,duration:async()=>8,progress:()=>{},...overrides});
+test("denied permit prevents provider call",async()=>{let calls=0;await assert.rejects(()=>renderCommercialCinema(fixture({authorizePaid:async()=>({allowed:false}),paidFetch:async()=>{calls++;}})),/paid_stage_denied/);assert.equal(calls,0);});
+test("authorized call once, no retry on duplicate",async()=>{let calls=0;await assert.rejects(()=>renderCommercialCinema(fixture({render:async(_s,_d,d)=>{await d.paidFetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST"});await d.paidFetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST"});},paidFetch:async()=>{calls++;}})),/duplicate_paid_stage/);assert.equal(calls,1);});
+test("never calls arbitrary provider URLs",async()=>{await assert.rejects(()=>renderCommercialCinema(fixture({render:async(_s,_d,d)=>d.paidFetch("https://example.com",{method:"POST"})})),/unsupported_provider_call/);});
