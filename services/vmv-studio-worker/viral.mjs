@@ -1,3 +1,4 @@
+import {uuid as feedUuid,validateReuse,feedItem} from "./vmv-feed-reuse.mjs";
 import {studioSnapshot} from "./studio-progress.mjs";
 import {servePrivateMp4} from "./private-mp4.mjs";
 import {validateYouTubeCommand,youtubeRelay,readYouTubeReceipt,youtubeMediaEligible} from "./youtube-connector.mjs";
@@ -371,6 +372,47 @@ if(url.pathname==="/viral/youtube-uploads"){
 }
 if(await handleGPTPlan(req,res,url))return true;
 if(await handleFacebookStudio(req,res,url))return true;
+if(req.method==="GET"&&url.pathname==="/viral/feed"){
+ try{
+  const raw=url.searchParams.get("offset")||"0";if(!/^\d{1,6}$/.test(raw)){json(res,400,{error:"Página inválida"});return true;}
+  const offset=Number(raw),rows=await db("videos?status=eq.ready&select=id,topic,status,created_at,metadata,script&order=created_at.desc,id.desc&limit=25&offset="+offset),page=rows.slice(0,24);
+  const records=page.length?await db("jobs?select=id,state,data&id=in.("+page.map(v=>v.id).join(",")+")"):[],byId=new Map(records.map(j=>[j.id,j]));
+  json(res,200,{videos:page.map(v=>feedItem(v,byId.get(v.id))).filter(Boolean),nextOffset:rows.length>24?offset+24:null});
+ }catch{json(res,503,{error:"No se pudo cargar el Feed privado."});}return true;
+}
+if(req.method==="GET"&&url.pathname==="/viral/reuse"){
+ const id=url.searchParams.get("id");if(!feedUuid(id)){json(res,400,{error:"ID inválido"});return true;}
+ try{const j=await savedJob(id);if(!j||!j.reuseSpec){json(res,404,{error:"Versión no encontrada"});return true;}json(res,200,{id,state:j.state,step:j.step,videoUrl:j.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+id+"/video?key="+encodeURIComponent(j.downloadKey):null});}catch{json(res,503,{error:"Estado no disponible"});}return true;
+}
+if(req.method==="POST"&&url.pathname==="/viral/reuse"){
+ let locked=false;try{
+  const x=await body(req);if(!feedUuid(x.id)){json(res,400,{error:"Video inválido"});return true;}
+  if(x.action==="use"){
+   const rows=await db("videos?id=eq."+x.id+"&status=eq.ready&select=id,metadata");
+   if(rows[0]?.metadata?.preview){json(res,409,{error:"Esta versión es una prueba de voz. Genera la versión profesional antes de añadirla al plan."});return true;}
+   const result=await createDraftQueue({db})("add",{id:x.id});json(res,200,result);return true;
+  }
+  if(x.action!=="render"){json(res,400,{error:"Acción inválida"});return true;}
+  const rows=await db("videos?id=eq."+x.id+"&status=eq.ready&select=id,status,topic,metadata,script");const v=rows[0],spec=validateReuse(v,x);
+  const prior=await db("jobs?idempotency_key=eq."+spec.requestId+"&select=id,state,data");if(prior.length){if(prior[0].data?.reuseSpec?.sourceVideoId!==x.id){json(res,409,{error:"Identificador ya utilizado"});return true;}json(res,202,{id:prior[0].id,state:prior[0].state});return true;}
+  if(!tryCommercialSlot()){json(res,409,{error:"El motor está ocupado. Conserva los cambios y vuelve a intentar cuando termine."});return true;}locked=true;
+  const id=randomUUID(),topic=String(v.topic||"Video").slice(0,125)+" · Nueva versión",data={title:topic,step:"En cola",voiceId:spec.voiceMode==="professional"?"cinema-dialogue":"local-preview",downloadKey:randomUUID()+randomUUID(),reuseSpec:spec};
+  const admitted=await db("rpc/admit_job","POST",{p_id:id,p_topic:topic,p_data:data,p_key:spec.requestId});
+  if(admitted!==id){releaseCommercialSlot();locked=false;json(res,202,{id:admitted,state:"queued"});return true;}
+  setImmediate(async()=>{try{
+   await db("jobs?id=eq."+id,"PATCH",{state:"working",data:{...data,step:"Preparando nueva versión"}});
+   if(spec.voiceMode==="professional")await db("rpc/record_estimated_call","POST",{p_job:id,p_provider:"ElevenLabs",p_amount:.30,p_metadata:{basis:"conservative per-dialogue allowance",model:"eleven_v4"}});
+   const child=spawn(process.execPath,[path.join(process.cwd(),"vmv-approved-render.mjs"),"--source="+spec.key,"--reuse-id="+id],{stdio:["ignore","pipe","pipe"]});
+   let lastStep="Preparando nueva versión";const statusWrites=[];
+   child.stdout.on("data",chunk=>{const s=String(chunk);const next=/Renderizando personajes/.test(s)?"Renderizando escena":/Analizando fonemas/.test(s)?"Sincronizando labios":/FONDO Y OBJETOS/.test(s)?"Preparando objetos":null;if(next&&next!==lastStep){lastStep=next;statusWrites.push(db("jobs?id=eq."+id+"&state=eq.working","PATCH",{data:{...data,step:next}}).catch(()=>{}));}});
+   child.stderr.on("data",()=>{});
+   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>child.kill("SIGKILL"),720000);child.once("error",e=>{clearTimeout(timer);reject(e)});child.once("close",n=>{clearTimeout(timer);n===0?resolve():reject(Error("render_failed"));});});await Promise.allSettled(statusWrites);
+   const result=await savedJob(id);if(result?.state!=="ready")throw Error("not_saved");
+  }catch(e){try{await db("jobs?id=eq."+id+"&state=in.(queued,working)","PATCH",{state:"failed",data:{...data,step:spec.voiceMode==="preview"?"No se pudo generar una vista previa con las voces locales disponibles.":"No se completó la nueva versión. Revisa la voz o el presupuesto antes de volver a intentar."}});await db("videos?id=eq."+id+"&status=neq.ready","PATCH",{status:"failed"});}catch{}}
+  finally{releaseCommercialSlot();}});
+  locked=false;json(res,202,{id,state:"queued"});return true;
+ }catch(e){if(locked)releaseCommercialSlot();json(res,400,{error:safeErr(e)});}return true;
+}
 if(req.method==="GET"&&url.pathname==="/viral/production"){try{
  const records=await db("jobs?select=id,state,created_at,data&order=created_at.desc&limit=100");
  const recent=await db("videos?select=id,created_at&status=eq.ready&order=created_at.desc&limit=1");

@@ -28,5 +28,6 @@ RUN node --check vmv-hybrid-discusion.mjs && node vmv-hybrid-discusion.mjs --sel
 RUN python3 -m venv /opt/vmv-tts && (/opt/vmv-tts/bin/pip install --no-cache-dir piper-tts==1.9.1 || echo 'Neural TTS unavailable; offline speech fallback installed')
 RUN node --check vmv-cinema-batch.mjs && node vmv-cinema-batch.mjs --self-test
 RUN node --check vmv-approved-render.mjs && node vmv-approved-render.mjs --self-test
+RUN node --check viral.mjs && node --test vmv-feed-reuse.test.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
