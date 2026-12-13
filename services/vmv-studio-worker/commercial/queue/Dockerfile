@@ -5,7 +5,7 @@ RUN npm init -y && npm install --omit=dev --no-audit --no-fund --save-exact shar
 COPY stickman-story.mjs stickman-vector.mjs stickman-kinematics.mjs ./
 COPY commercial/beta/beta-core.mjs ./
 COPY commercial/queue/*.mjs ./
-RUN node --test queue.test.mjs && node --check queue-worker.mjs && node --check queue-render.mjs
+RUN node --test queue.test.mjs && node --check queue-worker.mjs && node --check queue-render.mjs && node --check queue-health.mjs
 USER node
 ENV NODE_ENV=production
-CMD ["node","queue-worker.mjs"]
+CMD ["node","queue-health.mjs"]
