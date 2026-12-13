@@ -6,7 +6,7 @@ COPY stickman-story.mjs stickman-vector.mjs stickman-kinematics.mjs ./
 COPY commercial/beta/beta-core.mjs ./
 COPY commercial/queue/*.mjs ./
 COPY commercial/cinema/*.mjs ./cinema/
-RUN node --test queue.test.mjs cinema/cinema-contract.test.mjs cinema/cinema-broker.test.mjs && node --check queue-worker.mjs && node --check queue-render.mjs && node --check queue-health.mjs
+RUN node --test queue.test.mjs cinema/cinema-contract.test.mjs cinema/cinema-broker.test.mjs cinema/cinema-runtime.test.mjs && node --check queue-worker.mjs && node --check queue-render.mjs && node --check queue-health.mjs
 USER node
 ENV NODE_ENV=production
 CMD ["node","queue-health.mjs"]

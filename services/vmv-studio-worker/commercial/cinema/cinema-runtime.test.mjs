@@ -1,0 +1,10 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {cinemaRuntimeEnabled,executeCinema} from "./cinema-runtime.mjs";
+const env={VMV_CINEMA_RENDER_ENABLED:"true",ELEVENLABS_API_KEY:"x".repeat(20),AI_GATEWAY_API_KEY:"y".repeat(20),OPENAI_API_KEY:"z".repeat(20)};
+const id=n=>"00000000-0000-4000-8000-"+String(n).padStart(12,"0");
+const claim={user_id:id(1),job_id:id(2),request_id:id(3),lease_id:id(4),title:"Couple",style:"cinema-dialogue",attempt:1,draft:{requestId:id(3),title:"Couple",visualMode:"cinema"}};
+const fixture={claim,dir:"/tmp/test",env,broker:async()=>assert.fail(),load:async()=>({validate:d=>d,render:async()=>({review:{dialoguePass:true},duration:10,bytes:30000}),fluxImage:async()=>assert.fail()})};
+test("Cinema runtime disabled by default and requires all keys",async()=>{assert.equal(cinemaRuntimeEnabled({}),false);assert.equal(cinemaRuntimeEnabled({...env,AI_GATEWAY_API_KEY:""}),false);assert.equal(cinemaRuntimeEnabled(env),true);await assert.rejects(executeCinema({...fixture,env:{},load:async()=>assert.fail()}),/cinema_runtime_disabled/);});
+test("runtime checks tenant identity before loading provider code",async()=>{await assert.rejects(executeCinema({...fixture,claim:{...claim,attempt:2},load:async()=>assert.fail()}),/invalid_cinema_claim/);});
+test("runtime refuses failed dialogue audit and invalid media",async()=>{for(const result of [{review:{dialoguePass:false},duration:10,bytes:30000},{review:{dialoguePass:true},duration:15,bytes:30000}])await assert.rejects(executeCinema({...fixture,load:async()=>({validate:d=>d,render:async()=>result,fluxImage:async()=>assert.fail()})}),/cinema_quality_gate_failed/);assert.equal((await executeCinema(fixture)).duration,10);});
