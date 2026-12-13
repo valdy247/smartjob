@@ -12,5 +12,7 @@ RUN node build-progress-widget.mjs && node --check viral.mjs && node --check cha
 RUN node --check viral-only.mjs && node --check queue-worker.mjs && node --test queue.test.mjs cinema-owner-widget.test.mjs cinema/*.test.mjs
 RUN node --check vmv-lipsync-couple.mjs && node vmv-lipsync-couple.mjs --self-test
 RUN node --check vmv-lipsync-layered.mjs && node vmv-lipsync-layered.mjs --self-test
+RUN node --check vmv-animation-v5.mjs && node vmv-animation-v5.mjs --self-test
+RUN node --check vmv-animation-v6.mjs && node vmv-animation-v6.mjs --self-test
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
