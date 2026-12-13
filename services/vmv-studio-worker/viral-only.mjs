@@ -1,3 +1,4 @@
+import {startStudioBatch,updateStudio,studioLine,studioSnapshot} from "./studio-progress.mjs";
 // Dedicated paid VMV Viral service. The Business worker is deliberately not imported.
 import http from "node:http";
 import {setTimeout as delay} from "node:timers/promises";
@@ -24,21 +25,24 @@ async function runStudioBatch(){
  const {spawn}=await import("node:child_process");const {fileURLToPath}=await import("node:url");
  const script=fileURLToPath(new URL("./vmv-stickman-bedroom.mjs",import.meta.url));
  console.log("studio_queue_active",JSON.stringify(list.map(([title,source],index)=>({title,source,position:index+1,state:"queued"}))));
+ startStudioBatch(request,list);
  const outcomes=[];
- for(const [title,source] of list){
+ for(const [index,[title,source]] of list.entries()){
+  const id=request+":"+index;
   const until=Date.now()+180000;
-  while(!stopping&&!tryCommercialSlot()){if(Date.now()>until){console.error("studio_queue_slot_unavailable",title);return;}await delay(2000);}
+  while(!stopping&&!tryCommercialSlot()){if(Date.now()>until){console.error("studio_queue_slot_unavailable",title);updateStudio(id,"failed","No se pudo reservar el motor");return;}await delay(2000);}
   if(stopping)return;
   try{
-   console.log("studio_queue_processing",title);
+   console.log("studio_queue_processing",title);updateStudio(id,"processing","Iniciando motor");
    await new Promise((resolve,reject)=>{
-    const child=spawn(process.execPath,[script,"--source="+source],{stdio:["ignore","inherit","inherit"]});
+    const child=spawn(process.execPath,[script,"--source="+source],{stdio:["ignore","pipe","inherit"]});
+    let remainder="";child.stdout.setEncoding("utf8");child.stdout.on("data",chunk=>{process.stdout.write(chunk);remainder+=chunk;const lines=remainder.split("\n");remainder=lines.pop().slice(-8192);for(const line of lines)studioLine(id,line);});
     const timer=setTimeout(()=>child.kill("SIGTERM"),360000);
     child.once("error",e=>{clearTimeout(timer);reject(e)});
-    child.once("close",(code,signal)=>{clearTimeout(timer);if(code===0)resolve();else reject(Error("studio_exit_"+(code??signal)));});
+    child.once("close",(code,signal)=>{clearTimeout(timer);if(remainder)studioLine(id,remainder);if(code===0)resolve();else reject(Error("studio_exit_"+(code??signal)));});
    });
-   outcomes.push({title,state:"ready"});console.log("studio_queue_ready",title);
-  }catch(e){outcomes.push({title,state:"failed"});console.error("studio_queue_failed",title,String(e?.message||e).slice(0,200));}
+   const item=studioSnapshot().find(x=>x.id===id);if(!item?.videoId)throw Error("missing_saved_video_id");updateStudio(id,"ready","Video guardado",item.videoId);outcomes.push({title,state:"ready"});console.log("studio_queue_ready",title);
+  }catch(e){updateStudio(id,"failed","La producción no terminó correctamente");outcomes.push({title,state:"failed"});console.error("studio_queue_failed",title,String(e?.message||e).slice(0,200));}
   finally{releaseCommercialSlot();}
  }
  console.log("studio_queue_finished",JSON.stringify(outcomes));

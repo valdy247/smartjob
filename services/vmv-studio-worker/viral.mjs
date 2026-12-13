@@ -1,3 +1,4 @@
+import {studioSnapshot} from "./studio-progress.mjs";
 import {servePrivateMp4} from "./private-mp4.mjs";
 import {validateYouTubeCommand,youtubeRelay,readYouTubeReceipt,youtubeMediaEligible} from "./youtube-connector.mjs";
 import {readFacebookInsights} from "./facebook-insights.mjs";
@@ -370,6 +371,12 @@ if(url.pathname==="/viral/youtube-uploads"){
 }
 if(await handleGPTPlan(req,res,url))return true;
 if(await handleFacebookStudio(req,res,url))return true;
+if(req.method==="GET"&&url.pathname==="/viral/production"){try{
+ const records=await db("jobs?select=id,state,created_at,data&order=created_at.desc&limit=100");
+ const recent=await db("videos?select=id,created_at&status=eq.ready&order=created_at.desc&limit=1");
+ const running=records.filter(j=>["queued","working","processing"].includes(j.state)).map(j=>({id:j.id,title:j.data?.title||"Producción de video",state:j.state==="queued"?"queued":"processing",step:String(j.data?.step||"En producción").slice(0,160),createdAt:j.created_at}));
+ const studio=studioSnapshot();json(res,200,{productions:[...studio.filter(j=>j.state!=="ready"),...running],latestReadyId:recent[0]?.id||null,checkedAt:new Date().toISOString()});
+ }catch(e){json(res,503,{error:"No se pudo consultar la producción"});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/library"){try{const rows=await db("videos?select=id,created_at,topic,status,script,metadata,media_path&order=created_at.desc&limit=100");const records=await db("jobs?select=id,state,data&order=created_at.desc&limit=100");const byId=new Map(records.map(j=>[j.id,j]));json(res,200,{videos:rows.map(v=>({...v,coverData:byId.get(v.id)?.data?.coverData,videoUrl:v.status==="ready"&&byId.get(v.id)?.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+v.id+"/video?key="+byId.get(v.id).data.downloadKey:null}))});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/autopilot"){try{const [settings,decisions,experiments]=await Promise.all([db("settings?select=*"),db("decisions?select=*&order=created_at.desc&limit=20"),db("experiments?select=*&order=created_at.desc&limit=20")]);json(res,200,{settings:settings[0],decisions,experiments,executionEnabled:false});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/database"){try{await db("settings?select=id&limit=1");json(res,200,{connected:true});}catch(e){json(res,503,{connected:false,error:safeErr(e)});}return true;}

@@ -19,5 +19,6 @@ RUN node --check vmv-animation-v7-entry.mjs && node vmv-animation-v7-entry.mjs -
 RUN node --check vmv-stickman-kitchen.mjs && node vmv-stickman-kitchen.mjs --self-test
 RUN node --check vmv-stickman-kitchen-v2.mjs && node vmv-stickman-kitchen-v2.mjs --self-test
 RUN node --check vmv-stickman-bedroom.mjs && node vmv-stickman-bedroom.mjs --self-test
+RUN node --check viral-only.mjs && node --check viral.mjs && node --test studio-progress.test.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
