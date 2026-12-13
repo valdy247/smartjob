@@ -14,8 +14,8 @@ import {randomUUID,createHash} from "node:crypto";
 
 function locateMouth(data,w,h,side){
  const seen=new Uint8Array(w*h), queue=new Int32Array(w*h), regions=[];
- const skin=i=>{const r=data[i*3],g=data[i*3+1],b=data[i*3+2];return r>174&&g>137&&b>100&&r>=g-8&&g>=b-12&&r-b<100};
- const dark=i=>Math.max(data[i*3],data[i*3+1],data[i*3+2])<112;
+ const skin=i=>{const r=data[i*3],g=data[i*3+1],b=data[i*3+2];return r>165&&g>132&&b>95&&r>=g-12&&g>=b-16&&r-b<110};
+ const dark=i=>Math.max(data[i*3],data[i*3+1],data[i*3+2])<145;
  function components(predicate,x0,y0,x1,y1){
   seen.fill(0); const out=[];
   for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
@@ -27,16 +27,35 @@ function locateMouth(data,w,h,side){
    out.push({x:minX,y:minY,w:maxX-minX+1,h:maxY-minY+1,area:tail});
   }return out;
  }
- const faces=components(skin,0,0,w,Math.floor(h*.76)).filter(f=>f.area>w*h*.006&&f.w>w*.085&&f.h>h*.055&&f.w/f.h>.55&&f.w/f.h<2.1&&f.x>0&&f.x+f.w<w-1&&f.y>0&&f.y+f.h<h*.76-1);
- const candidatesForActor=faces.filter(f=>side===0?f.x+f.w/2<w*.5:f.x+f.w/2>=w*.5);
- candidatesForActor.sort((a,b)=>score(b)-score(a));function score(f){return f.area*(1-Math.min(.8,Math.abs((f.x+f.w/2)/w-.5)))*(1-.4*(f.y/h))}
- for(const f of candidatesForActor.slice(0,6)){
-  const x0=Math.floor(f.x+f.w*.17),x1=Math.ceil(f.x+f.w*.83),y0=Math.floor(f.y+f.h*.53),y1=Math.ceil(f.y+f.h*.89);
-  const candidates=components(dark,x0,y0,x1,y1).filter(m=>m.w>=Math.max(3,f.w*.035)&&m.w<f.w*.38&&m.h<f.h*.19&&m.area>=4&&m.x>x0&&m.x+m.w<x1&&m.y>y0&&m.y+m.h<y1);
-  candidates.sort((a,b)=>ms(b)-ms(a));function ms(m){return m.area*(1-Math.min(.8,Math.abs((m.x+m.w/2-f.x)/f.w-.5)))*(1+Math.min(2,m.w/Math.max(1,m.h)))}
-  if(candidates.length){const m=candidates[0];return {x:m.x+m.w/2,y:m.y+m.h/2,w:Math.max(m.w*1.15,f.w*.08),h:Math.max(m.h*1.25,f.h*.035),face:f}}
+ // The sofa portrait can clip faces at the image edges. Treat each half as
+ // an independent actor and allow thin antialiased mouth strokes.
+ const faces=components(skin,0,0,w,Math.floor(h*.76)).filter(f=>f.area>w*h*.004&&f.w>w*.07&&f.h>h*.045&&f.w/f.h>.36&&f.w/f.h<2.6&&f.y+f.h<h*.76&&f.area/(f.w*f.h)>.38);
+ const own=faces.filter(f=>side===0?f.x+f.w/2<w*.5:f.x+f.w/2>=w*.5);
+ const target=side===0?.24:.76;
+ const score=f=>f.area*(1-.65*Math.abs((f.x+f.w/2)/w-target))*(1-.55*f.y/h);
+ own.sort((a,b)=>score(b)-score(a));
+ console.log("face_candidates",side,JSON.stringify(own.slice(0,5).map(f=>({x:f.x,y:f.y,w:f.w,h:f.h,area:f.area}))));
+ let best=null;
+ for(const f of own.slice(0,6)){
+  const x0=Math.max(0,Math.floor(f.x+f.w*.10)),x1=Math.min(w,Math.ceil(f.x+f.w*.92)),y0=Math.max(0,Math.floor(f.y+f.h*.48)),y1=Math.min(h,Math.ceil(f.y+f.h*.94));
+  const eyes=eyesAt(data,w,h,f);
+  const ey=eyes.length===2?(eyes[0].y+eyes[1].y)/2:f.y+f.h*.38;
+  const ex=eyes.length===2?(eyes[0].x+eyes[1].x)/2:f.x+f.w*.5;
+  const mouths=components(dark,x0,y0,x1,y1).filter(m=>m.w>=Math.max(3,f.w*.024)&&m.w<f.w*.48&&m.h<f.h*.22&&m.area>=3&&m.x>x0&&m.x+m.w<x1&&m.y>ey+f.h*.085&&m.y+m.h<y1);
+  for(const m of mouths){
+   const mx=m.x+m.w/2,my=m.y+m.h/2,dx=Math.max(3,m.w*.8),dy=Math.max(3,m.h*1.5,f.h*.025);
+   let good=0,n=0;
+   // Require the mouth mark to be surrounded by light facial pixels,
+   // rather than attached to hair, face outline, clothing or the sofa.
+   for(let k=0;k<16;k++){const angle=k*Math.PI/8,x=Math.round(mx+Math.cos(angle)*dx),y=Math.round(my+Math.sin(angle)*dy);if(x>=0&&x<w&&y>=0&&y<h){n++;if(skin(y*w+x))good++}}
+   if(n<12||good/n<.65)continue;
+   const rel=(my-f.y)/f.h,center=Math.abs(mx-ex)/f.w;
+   const rank=Math.log1p(f.area)*.3+good/n*3+Math.min(4,m.w/Math.max(1,m.h))*.3-3*center-4*Math.abs(rel-.72)+(eyes.length===2?.75:0);
+   if(!best||rank>best.rank)best={rank,m:{x:mx,y:my,w:Math.max(m.w*1.15,f.w*.065),h:Math.max(m.h*1.25,f.h*.026),face:f}};
+  }
  }
- throw Error("No se encontro una boca fiable. Usa --mouth=x,y,w,h con coordenadas normalizadas.");
+ if(best)return best.m;
+ throw Error("No reliable mouth for actor "+side+"; face candidates="+own.length);
 }
 function shapeAt(cues,t){return cues.find(c=>t>=c.start&&t<c.end)?.value||"X"}
 function warp(src,w,h,f,m,t,e,accent,side){
@@ -48,7 +67,7 @@ function warp(src,w,h,f,m,t,e,accent,side){
   const head=1-smooth(cy+fh*.35,cy+fh*.88,y),lower=smooth(cy+fh*.55,cy+fh*1.1,y),anchor=(1-smooth(h*.77,h*.98,y))*smooth(0,Math.max(12,cy-fh*.85),y),dy=y-cy;
   for(let x=xMin;x<xMax;x++){
    const boundary=side===0?1-smooth(w*.46,w*.54,x):smooth(w*.46,w*.54,x);
-   const dx=x-cx,weight=boundary*(1-smooth(fw*.6,Math.max(fw*.85,w*.52),Math.abs(dx)))*anchor,hw=(1-smooth(fw*.48,fw*.88,Math.abs(dx)))*head*weight;
+   const dx=x-cx,weight=boundary*(1-smooth(fw*.60,fw*.93,Math.abs(dx)))*anchor*(1-smooth(cy+fh*2.6,cy+fh*3.15,y)),hw=(1-smooth(fw*.48,fw*.88,Math.abs(dx)))*head*weight;
    const gesture=smooth(fw*.2,fw*.75,Math.abs(dx))*lower*weight*(accent*.012+e*.007)*h*Math.sin(t*5.7+(dx>0?1.1:-.9));
    const sx=Math.max(0,Math.min(w-1.001,x-sway*weight+dy*roll*hw)),sy=Math.max(0,Math.min(h-1.001,y-nod*hw-dx*roll*hw-breath*lower*weight-gesture));
    const ix=Math.floor(sx),iy=Math.floor(sy),fx=sx-ix,fy=sy-iy,i=(iy*w+ix)*3,o=(y*w+x)*3;
