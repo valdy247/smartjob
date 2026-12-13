@@ -19,11 +19,11 @@ server.listen(Number(process.env.PORT||10000),"0.0.0.0");
 async function loop(){while(!stopping){if(!tryCommercialSlot()){await delay(5000);continue;}let result="unavailable";try{result=await queueTick();}catch{}finally{releaseCommercialSlot();}console.log("queue_tick",result);if(!stopping)await delay(result==="idle"?5000:result==="unavailable"?10000:1000);}}
 // Fixed private production batch: original audio only, sequential CPU slot, idempotent per story. No public route.
 async function runStudioBatch(){
- const request="couple-cinema-batch-31";
+ const request="approved-comedy-v4-20261213";
  if(process.env.VMV_LIPSYNC_COUPLE_PILOT!==request)return;
- const list=[["La sinceridad - Cinema 3.1","sinceridad"],["El vecino - Cinema 3.1","7f3bd6cf-0203-4737-9634-e2fd65de5f59"],["La mejor amiga - Cinema 3.1","e34cc7d9-26c3-4aa0-8566-82c564ec25c4"],["El exnovio - Cinema 3.1","8f20b782-e90c-400e-abbf-9d195f03cdd7"]];
+ const list=[["La multa - Cinema 4.0","multa"],["Modo avión - Cinema 4.0","avion"],["Mi vida 2 - Cinema 4.0","mivida"],["Adivina el día - Cinema 4.0","adivina"],["El cake de las 2 a. m. - Cinema 4.0","cake"],["Los audífonos - Cinema 4.0","audifonos"],["La otra en el celular - Cinema 4.0","chatgpt"],["El favor chiquitico - Cinema 4.0","favor"],["Tenemos que ahorrar - Cinema 4.0","ahorrar"],["La sinceridad - Cinema 4.0","sinceridad"]];
  const {spawn}=await import("node:child_process");const {fileURLToPath}=await import("node:url");
- const script=fileURLToPath(new URL("./vmv-cinema-batch.mjs",import.meta.url));
+ const script=fileURLToPath(new URL("./vmv-approved-render.mjs",import.meta.url));
  console.log("studio_queue_active",JSON.stringify(list.map(([title,source],index)=>({title,source,position:index+1,state:"queued"}))));
  startStudioBatch(request,list);
  const outcomes=[];
@@ -36,18 +36,18 @@ async function runStudioBatch(){
    console.log("studio_queue_processing",title);updateStudio(id,"processing","Iniciando motor");
    await new Promise((resolve,reject)=>{
     const child=spawn(process.execPath,[script,"--source="+source],{stdio:["ignore","pipe","inherit"]});
-    let remainder="";child.stdout.setEncoding("utf8");child.stdout.on("data",chunk=>{process.stdout.write(chunk);remainder+=chunk;const lines=remainder.split("\n");remainder=lines.pop().slice(-8192);for(const line of lines)studioLine(id,line);});
-    const timer=setTimeout(()=>child.kill("SIGTERM"),540000);
+    let voiceBlocked=false,remainder="";child.stdout.setEncoding("utf8");child.stdout.on("data",chunk=>{process.stdout.write(chunk);remainder+=chunk;const lines=remainder.split("\n");remainder=lines.pop().slice(-8192);for(const line of lines){if(line.startsWith("VOZ BLOQUEADA:"))voiceBlocked=true;studioLine(id,line);}});
+    const timer=setTimeout(()=>child.kill("SIGTERM"),720000);
     child.once("error",e=>{clearTimeout(timer);reject(e)});
-    child.once("close",(code,signal)=>{clearTimeout(timer);if(remainder)studioLine(id,remainder);if(code===0)resolve();else reject(Error("studio_exit_"+(code??signal)));});
+    child.once("close",(code,signal)=>{clearTimeout(timer);if(remainder)studioLine(id,remainder);if(code===0)resolve();else reject(Error(voiceBlocked?"voice_blocked":"studio_exit_"+(code??signal)));});
    });
    const item=studioSnapshot().find(x=>x.id===id);if(!item?.videoId)throw Error("missing_saved_video_id");updateStudio(id,"ready","Video guardado",item.videoId);outcomes.push({title,state:"ready"});console.log("studio_queue_ready",title);
-  }catch(e){updateStudio(id,"failed","La producción no terminó correctamente");outcomes.push({title,state:"failed"});console.error("studio_queue_failed",title,String(e?.message||e).slice(0,200));}
+  }catch(e){updateStudio(id,"failed","La producción no terminó correctamente");outcomes.push({title,state:"failed"});console.error("studio_queue_failed",title,String(e?.message||e).slice(0,200));if(e?.message==="voice_blocked"){for(let n=index+1;n<list.length;n++)updateStudio(request+":"+n,"failed","En pausa: verificar ElevenLabs v4");return;}}
   finally{releaseCommercialSlot();}
  }
  console.log("studio_queue_finished",JSON.stringify(outcomes));
 }
-if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="couple-cinema-batch-31")void runStudioBatch();
+if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="approved-comedy-v4-20261213")void runStudioBatch();
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
