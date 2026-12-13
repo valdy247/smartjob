@@ -151,10 +151,10 @@ try{
  const raw={width:W,height:H,channels:3},eyes=eyesAt(base,W,H,m.face);
  console.log("Ojos detectados:",eyes.length,"; movimiento corporal y fonemas suaves");
  const pcm=run("ffmpeg",["-v","error","-i",file("voice.mp3"),"-f","s16le","-ac","1","-ar","16000","pipe:1"]);
- const samples=new Int16Array(Math.floor(pcm.length/2));for(let i=0;i<samples.length;i++)samples[i]=pcm.readInt16LE(i*2);
+ const audioSamples=new Int16Array(Math.floor(pcm.length/2));for(let i=0;i<audioSamples.length;i++)audioSamples[i]=pcm.readInt16LE(i*2);
  let energy=0,accent=0;
  async function renderFrame(t){
-  const e=energyAt(samples,t),rise=Math.max(0,e-energy);energy=energy*.76+e*.24;accent=Math.min(1,accent*.83+rise*.95);
+  const e=energyAt(audioSamples,t),rise=Math.max(0,e-energy);energy=energy*.76+e*.24;accent=Math.min(1,accent*.83+rise*.95);
   const cue=cues.find(c=>t>=c.start&&t<c.end),shape=cue?.value||"X",next=cue?shapeAt(cues,cue.end+.001):shape,blend=cue?Math.max(0,Math.min(1,1-(cue.end-t)/.045)):0;
   const frame=await sharp(base,{raw}).composite([{input:mouthOverlay(m,skin,shape,eyes,blinkAt(t,duration),next,blend)}]).removeAlpha().raw().toBuffer();
   return warp(frame,W,H,m.face,m,t,energy,accent);
