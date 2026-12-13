@@ -18,11 +18,11 @@ server.listen(Number(process.env.PORT||10000),"0.0.0.0");
 async function loop(){while(!stopping){if(!tryCommercialSlot()){await delay(5000);continue;}let result="unavailable";try{result=await queueTick();}catch{}finally{releaseCommercialSlot();}console.log("queue_tick",result);if(!stopping)await delay(result==="idle"?5000:result==="unavailable"?10000:1000);}}
 // Fixed private production batch: original audio only, sequential CPU slot, idempotent per story. No public route.
 async function runStudioBatch(){
- const request="couple-stickman-kitchen-01";
+ const request="couple-stickman-kitchen-v2-01";
  if(process.env.VMV_LIPSYNC_COUPLE_PILOT!==request)return;
  const list=[["La mejor amiga - Cocina Stickman","e34cc7d9-26c3-4aa0-8566-82c564ec25c4"]];
  const {spawn}=await import("node:child_process");const {fileURLToPath}=await import("node:url");
- const script=fileURLToPath(new URL("./vmv-stickman-kitchen.mjs",import.meta.url));
+ const script=fileURLToPath(new URL("./vmv-stickman-kitchen-v2.mjs",import.meta.url));
  console.log("studio_queue_active",JSON.stringify(list.map(([title,source],index)=>({title,source,position:index+1,state:"queued"}))));
  const outcomes=[];
  for(const [title,source] of list){
@@ -43,7 +43,7 @@ async function runStudioBatch(){
  }
  console.log("studio_queue_finished",JSON.stringify(outcomes));
 }
-if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="couple-stickman-kitchen-01")void runStudioBatch();
+if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="couple-stickman-kitchen-v2-01")void runStudioBatch();
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
