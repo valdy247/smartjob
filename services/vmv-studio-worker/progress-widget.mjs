@@ -16,6 +16,10 @@ function render(s){
  for(let i=0;i<rows.length;i++){const state=p.stage>i?"done":p.stage===i?"active":"waiting";rows[i].li.dataset.state=state;rows[i].dot.textContent=state==="done"?"✓":state==="active"?"●":"○";}
  $("retry").hidden=true;$("notice").textContent=p.failed?"La producción no terminó. No se reiniciará automáticamente.":p.ready?"Listo para revisión. No se ha publicado.":"Se actualiza automáticamente mientras el panel está abierto.";
  url=p.ready?safeVideoUrl(s):null;
+ const player=$("player");
+ player.hidden=!(url&&s.inlinePreview===true);
+ if(!player.hidden&&player.getAttribute("src")!==url)player.setAttribute("src",url);
+ if(player.hidden&&player.hasAttribute("src")){player.removeAttribute("src");player.load();}
  $("download").hidden=!url;$("download").disabled=!url;
  $("duration").hidden=!(p.ready&&Number.isFinite(s.duration));
  if(!$("duration").hidden){const seconds=Math.round(s.duration);$("duration").textContent=Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+" · MP4";}

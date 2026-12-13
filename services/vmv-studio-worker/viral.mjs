@@ -2,6 +2,7 @@ import {validateYouTubeCommand,youtubeRelay,readYouTubeReceipt,youtubeMediaEligi
 import {readFacebookInsights} from "./facebook-insights.mjs";
 import {handleFacebookStudio} from "./facebook-studio.mjs";
 import {createMcpBridge} from "./chatgpt-mcp.mjs";
+import {createCinemaOwnerWidget} from "./cinema-owner-widget.mjs";
 import {validateDirected,fingerprintDirected,renderDirectedMedia,directedId} from "./directed-render.mjs";
 import {createDirectedCheckpoints} from "./directed-checkpoints.mjs";
 import {createGPTPlanHandler} from "./gpt-plan.mjs";
@@ -225,9 +226,16 @@ function prune(){for(const [id,job] of jobs){if(job.finished&&Date.now()-job.fin
 // Directed mode shares the existing queue, budget RPCs, provider functions and storage.
 // It is not eligible for GPT Plan until explicitly approved after review.
 const DIRECTED_ROOT="https://smartjob-sfv5.onrender.com";
+const cinemaOwnerWidget=createCinemaOwnerWidget({broker:async(action,args)=>{
+  const r=await fetch("https://viral.valdyweb.com/api/commercial-worker",{method:"POST",headers:{Authorization:"Bearer "+process.env.VMV_WORKER_TOKEN,"Content-Type":"application/json","x-vercel-protection-bypass":process.env.VMV_WORKER_VERCEL_BYPASS},body:JSON.stringify({action,...args}),redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
+  if(!r.ok)throw Error("No se pudo consultar el piloto.");
+  return r.json();
+}});
 function directedState(job){return {id:job.id,state:job.state,step:job.step,duration:job.duration??null,title:job.title||job.topic||null,...(job.cinemaReview?{cinemaReview:job.cinemaReview}:{})};}
 async function getDirectedVideo(id,withFile=false){
  if(!directedId(id))throw Error("Identificador de video inválido.");
+ const pilot=await cinemaOwnerWidget.status(id,true);
+ if(pilot)return pilot;
  const job=jobs.get(id)||await savedJob(id);
  if(!job?.directed)throw Error("Video dirigido no encontrado.");
  const state=directedState(job);
@@ -298,6 +306,11 @@ const handleGPTPlan=createGPTPlanHandler({db,dbHeaders});
 export async function handleViralRequest(req,res){if(await handleChatGPTBridge(req,res))return true;const url=new URL(req.url,"http://localhost");if(!url.pathname.startsWith("/viral/"))return false;
 if(url.pathname==="/viral/health"){let database=false;try{await db("settings?select=id&limit=1");database=true;}catch{}json(res,200,{service:"vmv-viral",database,ready:Boolean(database&&process.env.VMV_VIRAL_SECRET&&process.env.ELEVENLABS_API_KEY&&process.env.OPENAI_API_KEY)});return true;}
 prune();const parts=url.pathname.split("/").filter(Boolean);let job=jobs.get(parts[2]);
+if(req.method==="GET"&&parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&parts[2]===process.env.VMV_CINEMA_OWNER_WIDGET_JOB_ID){
+ try { if(!await cinemaOwnerWidget.download(parts[2],url.searchParams.get("key"),req.headers.range,res))json(res,404,{error:"Video no disponible"}); }
+ catch { if(!res.headersSent)json(res,502,{error:"Video no disponible"}); }
+ return true;
+}
 if(parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&req.method==="GET"){if(!job){try{job=await savedJob(parts[2]);}catch{}}if(!job||job.state!=="ready"||job.downloadKey!==url.searchParams.get("key")){json(res,404,{error:"Video no disponible"});return true;}if(!job.video){try{const r=await fetch(process.env.VMV_SUPABASE_URL+"/storage/v1/object/authenticated/vmv-viral-media/"+job.id+".mp4",{headers:dbHeaders(),signal:AbortSignal.timeout(60000)});if(!r.ok)throw Error("storage");const b=Buffer.from(await r.arrayBuffer());res.writeHead(200,{"Content-Type":"video/mp4","Content-Length":b.length,"Content-Disposition":'attachment; filename="'+videoFilename(job.topic)+'"',"Cache-Control":"private, no-store"});res.end(b);}catch{json(res,502,{error:"Video no disponible"});}return true;}const fs=await import("node:fs");res.writeHead(200,{"Content-Type":"video/mp4","Content-Length":job.bytes,"Content-Disposition":'attachment; filename="'+videoFilename(job.topic)+'"',"Cache-Control":"private, no-store"});fs.createReadStream(job.video).pipe(res);return true;}
 if(!auth(req)){json(res,401,{error:"Unauthorized"});return true;}
 // Server-only store for authenticated, encrypted YouTube credentials.
