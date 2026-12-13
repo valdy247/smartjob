@@ -1,5 +1,5 @@
 FROM node:22-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core ca-certificates espeak-ng python3-venv \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json ./
@@ -25,5 +25,7 @@ RUN node --check vmv-stickman-patio.mjs && node vmv-stickman-patio.mjs --self-te
 RUN node --check vmv-stickman-bedroom-v2.mjs && node vmv-stickman-bedroom-v2.mjs --self-test
 RUN node --check vmv-stickman-park.mjs && node vmv-stickman-park.mjs --self-test
 RUN node --check vmv-hybrid-discusion.mjs && node vmv-hybrid-discusion.mjs --self-test
+RUN python3 -m venv /opt/vmv-tts && (/opt/vmv-tts/bin/pip install --no-cache-dir piper-tts==1.9.1 || echo 'Neural TTS unavailable; offline speech fallback installed')
+RUN node --check vmv-cinema-batch.mjs && node vmv-cinema-batch.mjs --self-test
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
