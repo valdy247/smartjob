@@ -32,7 +32,9 @@ export async function processOne({broker,validate,render,upload,renderCinema,cin
  let artifact;
  try{
   artifact=cinema?await renderCinema(j):await render(j.draft);
-  if(!artifact||typeof artifact.file!=="string"||!Number.isInteger(artifact.bytes)||artifact.bytes<25000||artifact.bytes>50*1024*1024||!Number.isFinite(artifact.duration)||(cinema?(artifact.duration<7.5||artifact.duration>12.5||artifact.review?.dialoguePass!==true):Math.abs(artifact.duration-15)>.1))throw Error("invalid_render");
+  const target=cinema?j.draft.durationSeconds:15;
+  const durationValid=cinema&&target===undefined?artifact?.duration>=7.5&&artifact?.duration<=12.5:Math.abs(artifact?.duration-target)<=(cinema?0.25:0.1);
+  if(!artifact||typeof artifact.file!=="string"||!Number.isInteger(artifact.bytes)||artifact.bytes<25000||artifact.bytes>50*1024*1024||!Number.isFinite(artifact.duration)||!durationValid||(cinema&&artifact.review?.dialoguePass!==true))throw Error("invalid_render");
   // An uncertain upload can still have succeeded. Only the database can confirm the object and settle.
   try{await upload(j.upload_url,artifact);}catch{}
   return await settle(true)?"ready":"retry";

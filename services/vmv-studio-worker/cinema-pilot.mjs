@@ -7,15 +7,20 @@ export const CINEMA_MODEL="bytedance/seedance-2.0-mini";
 export const CINEMA_BUCKET="vmv-cinema-refs";
 const safeText=(v,min,max)=>typeof v==="string"&&v.trim().length>=min&&v.trim().length<=max&&!/[\u0000-\u001f\u007f{}\\]/u.test(v);
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export function validateCinema(a){
- if(!uuid.test(a?.requestId||"")||!safeText(a.title,3,160)||!safeText(a.scenePrompt,30,650)||!Array.isArray(a.characters)||a.characters.length!==2||!Array.isArray(a.dialogue)||a.dialogue.length<2||a.dialogue.length>8)throw Error("Solicitud dirigida Cinema: requiere dos personajes, 2–8 intervenciones y una escena.");
- const characters=a.characters.map(c=>{
+export function cinemaCast(cast){
+ if(!Array.isArray(cast)||cast.length!==2)throw Error("Cinema requiere dos personajes.");
+ const characters=cast.map(c=>{
   if(!safeText(c?.name,2,40)||!safeText(c.description,30,350)||!["adult_male","adult_female"].includes(c.voice))throw Error("Solicitud dirigida Cinema: personaje o voz inválidos.");
   return {name:c.name.trim(),description:c.description.trim(),voice:c.voice,voiceId:c.voice==="adult_male"?"Czw3Dn181ypdrCOnPfif":"nTkjq09AuYgsNR8E4sDe"};
  });
  if(characters[0].name===characters[1].name)throw Error("Solicitud dirigida Cinema: las identidades deben ser distintas.");
  if(characters.every(c=>c.voice==="adult_male"))characters[1].voiceId="unNVcVVQ4kvgfbikXMsp";
  if(characters[0].voiceId===characters[1].voiceId)throw Error("Solicitud dirigida Cinema: las voces deben ser distintas.");
+ return characters;
+}
+export function validateCinema(a){
+ if(!uuid.test(a?.requestId||"")||!safeText(a.title,3,160)||!safeText(a.scenePrompt,30,650)||!Array.isArray(a.dialogue)||a.dialogue.length<2||a.dialogue.length>8)throw Error("Solicitud dirigida Cinema: requiere dos personajes, 2-8 intervenciones y una escena.");
+ const characters=cinemaCast(a.characters);
  const dialogue=a.dialogue.map(d=>{if(![0,1].includes(d?.speaker)||!safeText(d.text,2,100))throw Error("Solicitud dirigida Cinema: diálogo inválido.");return {speaker:d.speaker,text:d.text.trim()};});
  const narration=dialogue.map(d=>d.text).join(" ");
  if(new Set(dialogue.map(d=>d.speaker)).size!==2)throw Error("Solicitud dirigida Cinema: ambas voces deben hablar.");
@@ -50,18 +55,27 @@ export function dialogueMatch(expected,actual){
  for(let i=1;i<=a.length;i++){let prev=row[0];row[0]=i;for(let j=1;j<=b.length;j++){const old=row[j];row[j]=Math.min(row[j]+1,row[j-1]+1,prev+(a[i-1]===b[j-1]?0:1));prev=old;}}
  return Math.max(0,1-row[b.length]/Math.max(a.length,b.length));
 }
-export async function renderCinemaPilot(spec,dir,deps){
- const {paidFetch,fluxImage,command,duration,progress,reserveCall,jobId,reusableCinemaRefs,referenceStore}=deps;
- // Existing owner callers retain their original private storage. Commercial callers must supply a tenant-scoped store.
- const refs=referenceStore??await privateRefs();
- progress("Escena 1/1: preparando voces del diálogo");
+export async function cinemaDialogue(spec,paidFetch){
  const response=await paidFetch("https://api.elevenlabs.io/v1/text-to-dialogue/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({inputs:spec.dialogue.map(d=>({text:d.text,voice_id:spec.characters[d.speaker].voiceId})),model_id:"eleven_v3",language_code:"es"}),signal:AbortSignal.timeout(120000)});
  if(!response.ok)throw Error("Cinema: ElevenLabs diálogo no disponible ("+response.status+").");
  const data=await response.json();if(typeof data.audio_base64!=="string"||data.audio_base64.length>6_000_000)throw Error("Cinema: audio de referencia inválido.");
- const audio=Buffer.from(data.audio_base64,"base64"),audioFile=path.join(dir,"dialogue-reference.mp3");
+ return {audio:Buffer.from(data.audio_base64,"base64"),segments:data.voice_segments};
+}
+export async function cinemaTranscribe(voice,paidFetch,milliseconds){
+ const form=new FormData();form.append("file",new Blob([await readFile(voice)],{type:"audio/mpeg"}),"dialogue.mp3");form.append("model","whisper-1");form.append("language","es");
+ const tr=await paidFetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+process.env.OPENAI_API_KEY},body:form,signal:AbortSignal.timeout(60000)},milliseconds);
+ if(!tr.ok)throw Error("Cinema: auditoría de diálogo no disponible.");
+ return (await tr.json()).text;
+}
+export async function renderCinemaPilot(spec,dir,deps){
+ const {paidFetch,fluxImage,command,duration,progress,reserveCall,jobId,reusableCinemaRefs,referenceStore,videoReceipt=async()=>{}}=deps;
+ // Existing owner callers retain their original private storage. Commercial callers must supply a tenant-scoped store.
+ const refs=referenceStore??await privateRefs();
+ progress("Escena 1/1: preparando voces del diálogo");
+ const {audio,segments}=await cinemaDialogue(spec,paidFetch),audioFile=path.join(dir,"dialogue-reference.mp3");
  await writeFile(audioFile,audio);const spoken=await duration(audioFile);
  if(spoken<2||spoken>11.5)throw Error("Cinema: diálogo fuera del intervalo de 2–11.5 segundos.");
- const seconds=Math.max(8,Math.ceil(spoken+.5));const segments=data.voice_segments;
+ const seconds=Math.max(8,Math.ceil(spoken+.5));
  // Validate alignment before spending on references or video.
  cinemaRequest(spec,["fixture","fixture"],"fixture",segments,seconds);
  const audioKey=jobId+"/dialogue.mp3",audioUrl=await refs.put(audioKey,audio,"audio/mpeg");
@@ -76,7 +90,8 @@ export async function renderCinemaPilot(spec,dir,deps){
  progress("Escena 1/1: Seedance 2.0 Mini animando diálogo y labios");
  // Conservative allowance, not a guaranteed invoice amount. One paid request only.
  await reserveCall("AI Gateway",1.5,{model:CINEMA_MODEL,seconds,basis:"pilot reservation; actual provider usage varies"});
- let result;try{result=await generateVideo(args);}catch{throw Error("Cinema: Seedance 2.0 no completó el video. Consulta el presupuesto antes de reintentar.");}
+ let result;try{result=await generateVideo(args);}catch(error){await videoReceipt(null,error);throw Error("Cinema: Seedance 2.0 no completó el video. Consulta el presupuesto antes de reintentar.");}
+ await videoReceipt(result);
  const bytes=result.videos?.[0]?.uint8Array;if(!bytes?.length||bytes.length>50*1024*1024)throw Error("Cinema: video inválido.");
  const raw=path.join(dir,"cinema-raw.mp4"),video=path.join(dir,"directed.mp4"),voice=path.join(dir,"actual.mp3");
  await writeFile(raw,bytes);
@@ -88,10 +103,7 @@ export async function renderCinemaPilot(spec,dir,deps){
  // Preserve provider audio, never replace it with the reference track blindly.
  await command("ffmpeg",["-y","-i",video,"-vn","-c:a","libmp3lame",voice],30000);
  progress("Auditando palabras del diálogo generado");
- const form=new FormData();form.append("file",new Blob([await readFile(voice)],{type:"audio/mpeg"}),"dialogue.mp3");form.append("model","whisper-1");form.append("language","es");
- const tr=await paidFetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+process.env.OPENAI_API_KEY},body:form,signal:AbortSignal.timeout(60000)});
- if(!tr.ok)throw Error("Cinema: auditoría de diálogo no disponible.");
- const text=(await tr.json()).text,match=dialogueMatch(spec.narration,text);
+ const text=await cinemaTranscribe(voice,paidFetch,Math.round(actual*1000)),match=dialogueMatch(spec.narration,text);
  // Keep reviewable video even if wording differs; never declare lips verified.
  const review={model:CINEMA_MODEL,transcript:text,expected:spec.narration,wordSimilarity:match,dialoguePass:match>=.85,lipSyncVerified:false,characterContinuityVerified:false,requiresHumanReview:true,referenceKeys,audioKey,voiceSegments:segments.map(s=>({turn:s.dialogue_input_index,speaker:spec.dialogue[s.dialogue_input_index].speaker,start:s.start_time_seconds,end:s.end_time_seconds}))};
  const hash=createHash("sha256").update(await readFile(video)).digest("hex");
