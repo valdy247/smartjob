@@ -47,7 +47,10 @@ async function runStudioBatch(){
  }
  console.log("studio_queue_finished",JSON.stringify(outcomes));
 }
-if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="approved-comedy-v4-20261213")void runStudioBatch();
+if(process.env.VMV_INFLUENCER_PILOT==="incentives-pair-001"){
+ const {runInfluencerPilot}=await import("./vmv-influencer-pilot.mjs");
+ void runInfluencerPilot({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("influencer_pilot_unavailable"));
+}else if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="approved-comedy-v4-20261213")void runStudioBatch();
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
