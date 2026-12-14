@@ -49,26 +49,26 @@ async function sheet(scene){
  const img=await sharp({create:{width:810,height:480,channels:3,background:"#e8e8e8"}}).composite(frames.map((input,i)=>({input,left:i*270,top:0}))).jpeg({quality:86}).toBuffer();
  return {type:"input_image",image_url:"data:image/jpeg;base64,"+img.toString("base64"),detail:"high"};
 }
-async function judge(sb,row,index,beat,scene,prev,stage){
+async function judge(sb,row,index,beat,scene,prev,stage,requestFn=request){
  const image=await sheet(scene);
  const text=rubric+"\nReview the three actual rendered frames LEFT to RIGHT (start, middle, end). Assess one scene only. The video has captions added later. Do not assume a missing caption is an error. Previous approved composition: "+context(prev)+"\nExact narration: "+beat.text+"\nReturn JSON {pass:boolean,score:integer from 0 to 100,issues:[{problem:string,fix:string}],summary:string}. Pass only if score >= 80 and no concrete visual defect requires a repair. Check physical action, scale, narrative relevance, visual hierarchy, camera progression and lack of repeated diagrammatic composition. Don't reject a valid wide shot merely because its subject is not close. You cannot confirm sound or all intermediate frames.";
- const a=await request(sb,row.id,index,stage,[{type:"input_text",text},image]);
+ const a=await requestFn(sb,row.id,index,stage,[{type:"input_text",text},image]);
  if(typeof a?.pass!=="boolean"||!Number.isInteger(a.score)||a.score<0||a.score>100||!Array.isArray(a.issues)||a.issues.length>12||typeof a.summary!=="string")throw Error("Invalid audit result");
  const issues=a.issues.map(i=>({problem:String(i?.problem||"").slice(0,500),fix:String(i?.fix||"").slice(0,500)}));
  return {pass:a.pass&&a.score>=80&&issues.length===0,score:a.score,issues,summary:a.summary.slice(0,1200)};
 }
-async function oneScene(sb,row,index,beat,total,prev,progress){
- const old=await scenes(sb).select("status,scene,audit,narration").match({job_id:row.id,scene_index:index}).maybeSingle();
+export async function oneScene(sb,row,index,beat,total,prev,progress,{requestFn=request,sceneStore=scenes}={}){
+ const old=await sceneStore(sb).select("status,scene,audit,narration").match({job_id:row.id,scene_index:index}).maybeSingle();
  if(old.error)throw Error("Scene checkpoint read failed");
  if(old.data){if(old.data.narration!==beat.text)throw Error("Narration checkpoint mismatch");if(old.data.status==="accepted"){validateScene(old.data.scene);return {scene:old.data.scene,audit:old.data.audit};}throw Error("Scene "+(index+1)+" previously rejected; requires new authorized revision");}
  let feedback="",last=null,review=null;
  for(let attempt=0;attempt<2;attempt++){
   const phase=attempt?"repair":"design";await progress(index,phase);
-  const raw=await request(sb,row.id,index,phase,[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)}],schema);
+  const raw=await requestFn(sb,row.id,index,phase,[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)}],schema);
   try{
    last=normalizeSceneV4(raw,beat);
    await progress(index,attempt?"reaudit":"audit");
-   review=await judge(sb,row,index,beat,last,prev,attempt?"reaudit":"audit");
+   review=await judge(sb,row,index,beat,last,prev,attempt?"reaudit":"audit",requestFn);
    if(review.pass)break;
    feedback=JSON.stringify(review);
   }catch(e){
@@ -78,7 +78,7 @@ async function oneScene(sb,row,index,beat,total,prev,progress){
   }
  }
  const accepted=review?.pass===true;
- const save=await scenes(sb).insert({job_id:row.id,scene_index:index,narration:beat.text,status:accepted?"accepted":"rejected",scene:last,audit:review||{pass:false,summary:"No valid scene"}});
+ const save=await sceneStore(sb).insert({job_id:row.id,scene_index:index,narration:beat.text,status:accepted?"accepted":"rejected",scene:last,audit:review||{pass:false,summary:"No valid scene"}});
  if(save.error)throw Error("Scene checkpoint save failed");
  if(!accepted)throw Error("Scene "+(index+1)+" rejected after one correction: "+(review?.summary||feedback).slice(0,125));
  return {scene:last,audit:review};
