@@ -11,7 +11,8 @@ import {visualAudit} from "./vmv-camera-director-v2.mjs";
 import {compileCinema} from "./vmv-cinema-language-v1.mjs";
 import {PILOT_IDS} from "./vmv-autonomous-director-v1.mjs";
 import {lowMemoryVisualAudit} from "./vmv-autonomous-director-v4.mjs";
-import {prepare2D,PILOT_2D} from "./vmv-2d-director.mjs";
+import {prepare2D} from "./vmv-2d-director.mjs";
+import {DYNAMIC_REVISION,isDynamicRow,readDirectorConfig} from "./vmv-director-config.mjs";
 import {compile2D,REVISION as REVISION_2D} from "./vmv-2d-scene.mjs";
 import {BRIAN_C,wordsFromAlignment} from "./directed-render.mjs";
 import {speechTimeline} from "./speech-timeline.mjs";
@@ -138,13 +139,13 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
    const recovery=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,failure,autonomous_plan,autonomous_audit").eq("id","c1-23").eq("state","failed").eq("failure","water-drink-camera-v2-ready").limit(1);
    if(recovery.error)throw Error("Water recovery read failed");
    if(recovery.data?.length){const row=recovery.data[0];const mod=await import("./vmv-overnight-c1-23.mjs");await renderJob(sb,row,mod,{tryCommercialSlot,releaseCommercialSlot});continue;}
-   const q=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,autonomous_plan,autonomous_audit").eq("state","prepared").eq("format","short").order("position").limit(40);
+   const q=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,autonomous_plan,autonomous_audit,source_note").eq("state","prepared").eq("format","short").order("position").limit(40);
    if(q.error)throw Error("Queue read failed");
    let didWork=false;
    for(const row of q.data||[]){
     if(shouldStop())return;
-    if(!/^c[12]-[0-9]{2}$/.test(row.id))continue;
-    let mod;try{if(row.autonomous_plan){if(row.autonomous_audit?.revision!==REVISION_2D||!PILOT_2D.includes(row.id))continue;if(row.autonomous_audit?.pass!==true)throw Error("2D plan lacks passing audit");mod=compile2D(row.autonomous_plan,row.script)}else mod=await import("./vmv-overnight-"+row.id+".mjs")}catch(e){if(e.code==="ERR_MODULE_NOT_FOUND"&&String(e.message).includes("vmv-overnight-"+row.id+".mjs"))continue;await sb.from("overnight_queue_v1").update({state:"failed",failure:"Scene module import failed",updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared");continue}
+    if(!/^[a-zA-Z0-9_-]{1,80}$/.test(row.id))continue;if(!isDynamicRow(row)&&!/^c[12]-[0-9]{2}$/.test(row.id))continue;
+    let mod;try{if(row.autonomous_plan){if(!isDynamicRow(row)||row.autonomous_audit?.revision!==REVISION_2D||row.autonomous_audit?.dynamicRevision!==DYNAMIC_REVISION||row.autonomous_plan?.dynamicRevision!==DYNAMIC_REVISION)continue;if(row.autonomous_audit?.pass!==true)throw Error("2D plan lacks passing audit");if(JSON.stringify(readDirectorConfig(row))!==JSON.stringify(row.autonomous_audit.config))throw Error("Director config changed after review");mod=compile2D(row.autonomous_plan,row.script)}else {if(isDynamicRow(row))throw Error("Dynamic row lacks validated plan");mod=await import("./vmv-overnight-"+row.id+".mjs")}}catch(e){if(e.code==="ERR_MODULE_NOT_FOUND"&&String(e.message).includes("vmv-overnight-"+row.id+".mjs"))continue;await sb.from("overnight_queue_v1").update({state:"failed",failure:"Scene module import failed",updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared");continue}
     try{await renderJob(sb,row,mod,{tryCommercialSlot,releaseCommercialSlot});}catch(e){await sb.from("overnight_queue_v1").update({state:"failed",failure:String(e.message).slice(0,200),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared")}
     didWork=true;break;
    }
