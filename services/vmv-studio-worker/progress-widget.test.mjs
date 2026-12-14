@@ -59,3 +59,13 @@ test("narrative widget uses real count and the final video ID",async()=>{
  assert.equal(ready.id,id);assert.equal(ready.state,"ready");assert.equal(ready.videoId,videoId);assert.ok(safeVideoUrl(ready));assert.equal(ready.published,false);
  assert.equal(safeVideoUrl({...ready,videoId:id}),null);
 });
+
+test("overnight monitor shows real terminal and active jobs, never stops automatic polling",async()=>{
+ const {overnightMonitor,OVERNIGHT_MONITOR}=await import("./narrative-progress.mjs");
+ const rows=[{id:"c1-25",title:"Biogas",state:"failed",failure:"Control de calidad",progress:{total:1,completed:0},updated_at:"2026-12-14T20:41:02Z"},{id:"c1-24",title:"Water",state:"review",video_id:id,progress:{total:22,completed:22},updated_at:"2026-12-14T20:23:24Z"},{id:"c1-26",title:"New",state:"working",progress:{phase:"render",total:12,completed:5},updated_at:"2026-12-14T20:42:02Z"}];
+ const snapshot=await overnightMonitor({db:async()=>rows},OVERNIGHT_MONITOR);
+ assert.equal(snapshot.items[0].id,"c1-26");assert.equal(snapshot.completed,5);assert.equal(snapshot.counts.failed,1);assert.equal(snapshot.counts.ready,1);assert.equal(snapshot.items.find(x=>x.id==="c1-25").failure,"Control de calidad");
+ let timer=null,seen=0;
+ const poll=createPoller({call:async()=>({structuredContent:{...snapshot,state:"failed"}}),onData:()=>seen++,onError:()=>assert.fail(),schedule:(fn,ms)=>(timer={fn,ms}),cancel:()=>{timer=null;}});
+ poll.start(OVERNIGHT_MONITOR);timer.fn();await new Promise(r=>setImmediate(r));assert.equal(seen,1);assert.equal(timer.ms,POLL_MS);poll.stop();assert.equal(timer,null);
+});
