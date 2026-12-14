@@ -9,7 +9,7 @@ export function studioSnapshot(){return [...entries.values()].map(x=>({...x}));}
 export function overnightSnapshot(rows){
  const labels={"start":"Preparando guion","design":"Diseñando escena","repair":"Corrigiendo escena","audit":"Revisando animación","reaudit":"Verificando corrección","design-received":"Validando diseño","repair-received":"Validando corrección","audit-received":"Comprobando revisión","reaudit-received":"Comprobando revisión","accepted":"Escena aprobada","approved-for-render":"Plan visual listo","blocked":"Producción detenida","interrupted":"Producción interrumpida"};
  return rows.filter(r=>["working","prepared","failed"].includes(r.state)||r.state==="pending"&&r.progress?.revision).map(r=>{
-  const p=r.progress||{},total=Number.isInteger(p.total)&&p.total>0?p.total:null,completed=total?Math.min(total,Math.max(0,Number.isInteger(p.completed)?p.completed:0)):null;
+  const p=r.progress||{},total=(String(p.phase||"").startsWith("autonomous")||p.phase==="render")&&Number.isInteger(p.total)&&p.total>0?p.total:null,completed=total?Math.min(total,Math.max(0,Number.isInteger(p.completed)?p.completed:0)):null;
   const state=r.state==="working"?"processing":r.state==="failed"?"failed":"queued";
   const phase=p.phase||"",stage=p.stage||"";
   let step=r.state==="failed"?"Producción detenida; requiere revisión":r.state==="prepared"?"Escenas listas para renderizar":r.state==="pending"?"En cola":phase==="render"?"Renderizando video":phase==="voice"?"Preparando narración":phase==="montage"?"Montando audio y video":phase==="verify"?"Verificando video final":labels[stage]||"Preparando producción";
