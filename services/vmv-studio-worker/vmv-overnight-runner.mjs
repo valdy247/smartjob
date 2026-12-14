@@ -82,7 +82,7 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
     try{await renderJob(sb,row,mod,{tryCommercialSlot,releaseCommercialSlot});}catch(e){await sb.from("overnight_queue_v1").update({state:"failed",failure:String(e.message).slice(0,200),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared")}
     didWork=true;break;
    }
-   if(!didWork&&!shouldStop()&&process.env.VMV_AUTONOMOUS_DIRECTOR==="pilot-v1"){
+   if(!didWork&&!shouldStop()&&process.env.VMV_AUTONOMOUS_DIRECTOR==="pilot-v2"){
     const stale=await sb.from("overnight_queue_v1").update({state:"failed",failure:"Interrupted pilot planning; check reserved API receipts before retry",updated_at:new Date().toISOString()}).in("id",PILOT_IDS).eq("state","working").eq("progress->>phase","autonomous-director").lt("updated_at",new Date(Date.now()-30*60000).toISOString());
     if(stale.error)throw Error("Pilot recovery check failed");
     const active=await sb.from("overnight_queue_v1").select("id").in("state",["working","prepared"]).limit(1);
