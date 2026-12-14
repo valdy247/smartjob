@@ -52,7 +52,7 @@ function strand(x,y,i,k=1,angle=0){return A(x,y,angle,P("M0 0 q"+N(-6*k)+" "+N(-
 function sweptHair(t,headX,floorY){
  return Array.from({length:56},(_,i)=>{const born=(i%28)/32,dt=Math.max(0,t-born),x=headX+(i%11-5)*9+(i%2?1:-1)*Math.min(dt,.34)*22,y=Math.min(floorY+(i%4)*2,245+(i%7)*4+1800*dt*dt);return t>=born?strand(x,y,i,.8,i*19+dt*40):""}).join("");
 }
-function stage(s,t){const q=S(t),phase=t*Math.PI*4,body=s.body, h=pose(body,"normal",0).r.height;
+export function stage(s,t){const q=S(t),phase=t*Math.PI*4,body=s.body, h=pose(body,"normal",0).r.height;
  switch(s.action){
  case "cut": {const work=ease(t,.10,.80),y=484,k=1.22/h,cx=378,cy=270,reach=ease(t,0,.12)*(1-ease(t,.86,1)),u=.15+.75*work,theta=Math.PI*(1+u),blade=[cx+46*Math.cos(theta),cy+53*Math.sin(theta)],angle=-12+70*work;
  const center=[blade[0]-25*Math.cos(radians(angle)),blade[1]-25*Math.sin(radians(angle))],x=Math.min(325,center[0]-45),grip=mix([x+36,cy+50],center,reach),w=[(grip[0]-x)/k,(grip[1]-y)/k];
