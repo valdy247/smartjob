@@ -33,7 +33,10 @@ export async function runDocumentaryVoiceRevision({tryCommercialSlot,releaseComm
  const pair=[[process.env.VMV_SUPABASE_URL,process.env.VMV_SUPABASE_SECRET_KEY],[process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY]].find(([u,k])=>u&&k&&new URL(u).hostname==="sxwxxnkjvtrscslcpudy.supabase.co");if(!pair)throw Error("Storage unavailable");
  const sb=createClient(...pair,{db:{schema:"vmv_viral"}}),media=sb.storage.from("vmv-viral-media");
  // Existing private bucket, immutable one-shot claim prevents duplicate work on restart.
- const claim=await media.upload("internal/"+VERSION+".claim.json",Buffer.from(JSON.stringify({version:VERSION,source:SOURCE,started:new Date().toISOString()})),{contentType:"application/json",upsert:false});if(claim.error){console.log("documentary_voice_claim_not_acquired");return}
+ const table=()=>sb.from("influencer_narrative_v1");
+ const claim=await table().update({state:"working",reserved_micros:0,actual_micros:0,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","queued").select("id");
+ if(claim.error)throw Error("Job claim failed");if(claim.data?.length!==1)return;
+ async function save(fields){const r=await table().update({...fields,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("Job state update failed")}
  let locked=false,dir;
  try{
   const script=validateScript();const until=Date.now()+120000;while(!(locked=tryCommercialSlot())){if(Date.now()>until)throw Error("Engine occupied");await new Promise(r=>setTimeout(r,2000))}
@@ -68,7 +71,7 @@ export async function runDocumentaryVoiceRevision({tryCommercialSlot,releaseComm
   const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("Unexpected final size");
   const id=randomUUID(),sha=createHash("sha256").update(bytes).digest("hex"),up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("Final upload failed");
   const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:"¿Puede nuestro cabello salvar los océanos? — Voz neuronal",p_caption:"Revisión privada del minidocumental: las doce escenas originales, narración nueva con Piper, subtítulos reconstruidos y cifras hipotéticas identificadas. No aprobado para publicar.",p_metadata:{category:"VMV Narrative Lab",source:"chatgpt",sourceVideoId:SOURCE,duration:d,width:720,height:1280,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",narrationIntegrity:true,captionTiming:"phrase-duration-weighted",sceneCount:12,engineVersion:VERSION,requiresHumanReview:true,preview:true,gptPlanDraft:{excluded:true},costEstimateMicros:0},p_download_key:randomUUID()+randomUUID()});
-  if(reg.error)throw Error("Final registration failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await media.upload("internal/"+VERSION+".result.json",Buffer.from(JSON.stringify({state:"ready",id:reg.data.id,duration:d,sceneCount:12,voice:"piper-preview",costEstimateMicros:0})),{contentType:"application/json",upsert:false});console.log("documentary_neural_ready",reg.data.id,d.toFixed(2));
- }catch(e){console.error("documentary_neural_failed",String(e.message).slice(0,300));await media.upload("internal/"+VERSION+".result.json",Buffer.from(JSON.stringify({state:"failed",reason:String(e.message).slice(0,300)})),{contentType:"application/json",upsert:false});}finally{if(locked)releaseCommercialSlot();if(dir)await rm(dir,{recursive:true,force:true})}
+  if(reg.error)throw Error("Final registration failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await save({state:"review",video_id:reg.data.id,plan:{duration:d,sceneCount:12,voice:"piper-preview",sourceVideoId:SOURCE,captionCount:allCues.length,narrationIntegrity:true}});console.log("documentary_neural_ready",reg.data.id,d.toFixed(2));
+ }catch(e){console.error("documentary_neural_failed",String(e.message).slice(0,300));await save({state:"failed",failure:String(e.message).slice(0,200)});}finally{if(locked)releaseCommercialSlot();if(dir)await rm(dir,{recursive:true,force:true})}
 }
 if(process.argv.includes("--self-test")){validateScript();console.log("documentary script integrity passed",SCRIPT.length)}
