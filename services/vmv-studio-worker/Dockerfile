@@ -39,5 +39,6 @@ RUN node --check vmv-nails-fullscreen.mjs && node --check vmv-nails-final.mjs &&
 RUN node --check vmv-saliva-fullscreen.mjs && node --check vmv-saliva-final.mjs && node vmv-saliva-final.mjs --self-test
 RUN node --check vmv-saliva-cinema.mjs && node --check vmv-saliva-cinema-final.mjs && node vmv-saliva-cinema-final.mjs --self-test
 RUN node --check vmv-hair-world-cinema.mjs && node --check vmv-hair-world-cinema-final.mjs && node vmv-hair-world-cinema-final.mjs --self-test
+RUN node vmv-cinematic-camera.mjs --self-test && node --check vmv-hair-world-v2.mjs && node --check vmv-hair-world-v2-final.mjs && node vmv-hair-world-v2-final.mjs --self-test
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
