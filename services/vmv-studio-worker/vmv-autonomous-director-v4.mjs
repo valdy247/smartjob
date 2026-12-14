@@ -1,6 +1,11 @@
 // V4: one scene at a time, durable checkpoints and per-scene visual feedback.
 // Only the three comparison scripts. No publication, paid video or voice generation.
 import sharp from "sharp";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
+import {mkdtemp,writeFile,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import path from "node:path";
 import {chunks,compileCinema,renderScene,validateScene} from "./vmv-cinema-language-v1.mjs";
 import {sceneSchema,normalizeSceneV4,guide} from "./vmv-cinema-adapter-v2.mjs";
 import {visualAudit} from "./vmv-camera-director-v2.mjs";
@@ -50,14 +55,69 @@ function context(prev){return prev?JSON.stringify({environment:prev.environment,
 function prompt(row,beat,index,total,prev,feedback){
  return rubric+"\n"+guide+"\nIMPORTANT V5: Choose spatialRig=plumbing when narration specifically requires a toilet connected to a pipe (include toilet and pipe/pipe_cutaway objects), linked_people only for a human chain (include human_chain), energy only for a digester/generator (include digester or power_station). These rigs are complete 3D stages with physical joints and animated action; objects describe the matching beat and are not layered over the rig. Otherwise choose none. Choose spatialMove travel to follow the action, orbit for a new angle, reveal for an expanding view; do not repeat the same rig and movement for consecutive beats. Keep exact narration. Return only ONE scene (not named scenes), 6–14 objects. Main focus index is zero-based. World coordinates x270 y440 near center. Actual asset scale differs: a human_chain at w100 spans ~690 units, handshake ~270 units, person ~40 units wide and ~100 high; ordinary icons ~100 wide. Use coherent scale and grounded floor positions; don't place enormous bodies on top of tiny people. Keep major objects in the central 70% of the frame; avoid hiding important objects behind foreground blocks. Start and end camera points must have a visual purpose. At least one action should visibly evolve, either intrinsic animated asset or meaningful dx/dy/turn. Avoid arbitrary pulsing.\nTitle: "+row.title+"\nShot "+(index+1)+" of "+total+"\nExact current narration: "+beat.text+"\nPrevious approved composition: "+context(prev)+"\n"+(feedback?"REPAIR only these defects, and preserve what worked:\n"+feedback.slice(0,1800):"Choose a distinctive composition appropriate to this moment.");
 }
-async function sheet(scene){
+// Chain-only low-memory rasterization: each FFmpeg process exits before the next
+// frame. Keep the same five motion samples and three visual review frames.
+const rasterExec=promisify(execFile);
+async function rasterCommand(args){
+ try{
+  const {stdout}=await rasterExec("ffmpeg",["-nostdin","-v","error",...args],{encoding:"buffer",timeout:30000,killSignal:"SIGKILL",maxBuffer:2*1024*1024});
+  return stdout;
+ }catch(e){throw Error("Bounded preview raster failed ("+(e.killed?"timeout":e.code||"exit")+")");}
+}
+async function withRasterDir(fn){
+ const dir=await mkdtemp(path.join(tmpdir(),"vmv-v5-audit-"));
+ try{return await fn(dir);}finally{await rm(dir,{recursive:true,force:true});}
+}
+async function rasterRgb(dir,svg,w,h){
+ if(typeof svg!=="string"||svg.length>8*1024*1024)throw Error("Preview SVG outside bounded size");
+ const file=path.join(dir,"frame.svg");
+ await writeFile(file,svg);
+ const raw=await rasterCommand(["-threads","1","-c:v","librsvg","-width",String(w),"-height",String(h),"-i",file,"-frames:v","1","-filter_threads","1","-threads","1","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]);
+ if(raw.length!==w*h*3)throw Error("Preview raster frame size mismatch");
+ return raw;
+}
+async function auditInDir(dir,frame,keys){
+ const report=[];
+ for(const key of new Set(keys)){
+  let prev=null;const changes=[],ranges=[];
+  for(const t of [.1,.3,.5,.7,.9]){
+   const raw=await rasterRgb(dir,frame(key,t),54,96);
+   let min=255,max=0;for(let i=0;i<raw.length;i+=3){const v=(raw[i]+raw[i+1]+raw[i+2])/3;min=Math.min(min,v);max=Math.max(max,v);}
+   ranges.push(max-min);
+   if(prev){let sum=0;for(let i=0;i<raw.length;i++)sum+=Math.abs(raw[i]-prev[i]);changes.push(sum/raw.length);}prev=raw;
+  }
+  if(Math.max(...ranges)<35||Math.max(...changes)<1.2)throw Error("Blank or nearly static scene "+key);
+  report.push({key,meanFrameChange:changes.reduce((a,b)=>a+b,0)/changes.length});
+ }
+ return report;
+}
+export async function lowMemoryVisualAudit(frame,keys){
+ return withRasterDir(dir=>auditInDir(dir,frame,keys));
+}
+async function lowMemorySheet(scene){
+ return withRasterDir(async dir=>{
+  const frame=(_,t)=>renderScene(scene,t);
+  await auditInDir(dir,frame,["preview"]);
+  const w=270,h=480,raw=Buffer.alloc(w*3*h*3);
+  for(const [i,t] of [.12,.5,.88].entries()){
+   const pixels=await rasterRgb(dir,frame("preview",t),w,h);
+   for(let y=0;y<h;y++)pixels.copy(raw,(y*w*3+i*w)*3,y*w*3,(y+1)*w*3);
+  }
+  const file=path.join(dir,"sheet.rgb");await writeFile(file,raw);
+  const jpg=await rasterCommand(["-threads","1","-f","rawvideo","-pixel_format","rgb24","-video_size","810x480","-i",file,"-frames:v","1","-filter_threads","1","-threads","1","-c:v","mjpeg","-q:v","3","-f","image2pipe","pipe:1"]);
+  if(jpg.length<1000||jpg[0]!==255||jpg[1]!==216)throw Error("Invalid preview JPEG");
+  return {type:"input_image",image_url:"data:image/jpeg;base64,"+jpg.toString("base64"),detail:"high"};
+ });
+}
+async function sheet(scene,lowMemory=false){
+ if(lowMemory)return lowMemorySheet(scene);
  const frame=(_,t)=>renderScene(scene,t);await visualAudit(frame,["preview"],sharp);
  const frames=[];for(const t of [.12,.5,.88])frames.push(await sharp(Buffer.from(frame("preview",t))).resize(270,480).png().toBuffer());
  const img=await sharp({create:{width:810,height:480,channels:3,background:"#e8e8e8"}}).composite(frames.map((input,i)=>({input,left:i*270,top:0}))).jpeg({quality:86}).toBuffer();
  return {type:"input_image",image_url:"data:image/jpeg;base64,"+img.toString("base64"),detail:"high"};
 }
 async function judge(sb,row,index,beat,scene,prev,stage,requestFn=request){
- const image=await sheet(scene);
+ const image=await sheet(scene,row.id===CHAIN_REVISION_ID);
  const text=rubric+"\nReview the three actual rendered frames LEFT to RIGHT (start, middle, end). Assess one scene only. The video has captions added later. Do not assume a missing caption is an error. Previous approved composition: "+context(prev)+"\nExact narration: "+beat.text+"\nReturn JSON {pass:boolean,score:integer from 0 to 100,issues:[{problem:string,fix:string}],summary:string}. Pass only if score >= 80 and no concrete visual defect requires a repair. Check physical action, scale, narrative relevance, visual hierarchy, camera progression and lack of repeated diagrammatic composition. Don't reject a valid wide shot merely because its subject is not close. You cannot confirm sound or all intermediate frames.";
  const a=await requestFn(sb,row.id,index,stage,[{type:"input_text",text},image]);
  if(typeof a?.pass!=="boolean"||!Number.isInteger(a.score)||a.score<0||a.score>100||!Array.isArray(a.issues)||a.issues.length>12||typeof a.summary!=="string")throw Error("Invalid audit result");
@@ -73,7 +133,7 @@ export async function oneScene(sb,row,index,beat,total,prev,progress,{requestFn=
  for(let attempt=0;attempt<2;attempt++){
   const phase=attempt?"repair":"design";await progress(index,phase);
   const inputs=[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)+(row.id===CHAIN_REVISION_ID&&index===0?"\nMANDATORY opening: linked_people spatial rig, actual connected hands, camera travel or orbit; include human_chain as the focal asset.":"")+(attempt&&priorRaw?"\nPrevious design, including the geometry and rig choice, to revise: "+JSON.stringify(priorRaw).slice(0,1000):"")}];
-  if(attempt&&last){try{inputs.push(await sheet(last));}catch{}}
+  if(attempt&&last){try{inputs.push(await sheet(last,row.id===CHAIN_REVISION_ID));}catch{}}
   const proposed=await requestFn(sb,row.id,index,phase,inputs,schema);const raw=chainOpening(proposed,row,index,attempt);priorRaw=raw;
   try{
    last=normalizeSceneV4(raw,beat);
@@ -113,7 +173,7 @@ export async function prepareAutonomousV4(sb,shouldStop=()=>false){
    console.log("autonomous_v4_scene_accepted",row.id,i+1,beats.length,a.audit.score);
   }
   const plan={scenes:approved},module=compileCinema(plan,row.script);
-  await visualAudit(module.frame,approved.map((_,i)=>"scene"+i),sharp);
+  if(row.id===CHAIN_REVISION_ID)await lowMemoryVisualAudit(module.frame,approved.map((_,i)=>"scene"+i));else await visualAudit(module.frame,approved.map((_,i)=>"scene"+i),sharp);
   await save({state:"prepared",failure:null,autonomous_plan:plan,autonomous_audit:{pass:true,version:4,sceneAudits:audits,...(row.id===CHAIN_REVISION_ID?{spatialRevision:"v5-chain",openingRig:approved[0]?.spatialRig}:{}),summary:"Every scene passed local raster checks and individual AI review; human review required."},progress:{phase:"autonomous-director",version:4,stage:"approved-for-render",completed:beats.length,total:beats.length}});
   console.log("autonomous_v4_prepared",row.id);return true;
  }catch(e){await save({state:"failed",failure:("V4: "+String(e.message)).slice(0,200),progress:{phase:"autonomous-director",version:4,stage:"blocked",completed:approved.length,total:beats.length}});console.error("autonomous_v4_blocked",row.id,String(e.message).slice(0,160));return true;}
@@ -134,5 +194,9 @@ if(process.argv.includes("--self-test")){
  const forced=chainOpening(raw,{id:CHAIN_REVISION_ID},0,0);if(forced.spatialRig!=="linked_people"||forced.objects[0].type!=="human_chain")throw Error("Chain opening selection");
  const opening=normalizeSceneV4(forced,b[0]);await visualAudit((_,t)=>renderScene(opening,t),["chain-opening"],sharp);
  if(chainOpening(raw,{id:"other"},0,0)!==raw||chainOpening(raw,{id:CHAIN_REVISION_ID},1,0)!==raw)throw Error("Chain revision isolation");
- console.log("V5 spatial selection, rendered motion, exact assembly and chain isolation self-tests passed");
+ const preview=await lowMemorySheet(opening);if(!preview.image_url.startsWith("data:image/jpeg;base64,"))throw Error("Low memory preview test");
+ const blank=()=>'<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280"><rect width="720" height="1280" fill="#fff"/></svg>';
+ let rejected=false;try{await lowMemoryVisualAudit(blank,["blank"]);}catch(e){rejected=/Blank or nearly static/.test(e.message);}
+ if(!rejected)throw Error("Low memory audit failed to reject blank scene");
+ console.log("V5 spatial selection, rendered motion, exact assembly, chain isolation and FFmpeg audit self-tests passed");
 }
