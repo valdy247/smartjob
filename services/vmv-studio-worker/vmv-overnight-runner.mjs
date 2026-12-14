@@ -40,7 +40,9 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  const VERSION=row.id,EXACT=normalize(row.script),frame=module.frame,SHOTS=module.plan(row.script),boundedChain=tableName==="overnight_queue_v1"&&row.id==="c1-14"&&row.autonomous_audit?.spatialRevision==="v5-chain";
  if(!Array.isArray(SHOTS)||!SHOTS.length||SHOTS.some(x=>!Array.isArray(x)||typeof x[0]!=="string"||typeof x[1]!=="string"||!x[1].trim()))throw Error("Invalid director plan");
  const table=()=>sb.from(tableName);
- const claim=await table().update({state:"working",attempts:row.attempts+1,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","prepared").select("id");
+ const waterRecovery=tableName==="overnight_queue_v1"&&row.id==="c1-23"&&row.state==="failed"&&row.failure==="water-drink-camera-v2-ready";
+ const claimBase=table().update({state:"working",failure:null,attempts:row.attempts+1,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state",waterRecovery?"failed":"prepared");
+ const claim=await (waterRecovery?claimBase.eq("failure","water-drink-camera-v2-ready"):claimBase).select("id");
  if(claim.error)throw Error("Claim failed");if(claim.data?.length!==1)return;
  let dir,locked=false;
  async function save(fields){const {plan,...rest}=fields;const r=await table().update({...rest,...(plan?{progress:plan}:{}),updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("State write failed")}
@@ -104,6 +106,9 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  while(!shouldStop()){
   try{
+   const recovery=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,failure,autonomous_plan,autonomous_audit").eq("id","c1-23").eq("state","failed").eq("failure","water-drink-camera-v2-ready").limit(1);
+   if(recovery.error)throw Error("Water recovery read failed");
+   if(recovery.data?.length){const row=recovery.data[0];const mod=await import("./vmv-overnight-c1-23.mjs");await renderJob(sb,row,mod,{tryCommercialSlot,releaseCommercialSlot});continue;}
    const q=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,autonomous_plan,autonomous_audit").eq("state","prepared").eq("format","short").order("position").limit(40);
    if(q.error)throw Error("Queue read failed");
    let didWork=false;
