@@ -23,7 +23,7 @@ function render(s){
  $("download").hidden=!url;$("download").disabled=!url;
  $("duration").hidden=!(p.ready&&Number.isFinite(s.duration));
  if(!$("duration").hidden){const seconds=Math.round(s.duration);$("duration").textContent=Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0")+" · MP4";}
- if(p.ready&&!url)$("notice").textContent="Recuperando el enlace privado del MP4…";
+ if(p.ready&&!url)$("notice").textContent="Video terminado. Si el enlace no aparece, abre tu biblioteca privada de VMV Viral.";
  resize();
 }
 async function call(name,args){
