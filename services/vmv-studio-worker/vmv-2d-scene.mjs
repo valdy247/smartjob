@@ -30,7 +30,8 @@ export function normalize2D(raw){
  const resolve=(v,optional=false)=>{const k=keyOf(v);if(names.has(k))return names.get(k);if(optional&&["","none","null","root","world","no parent","no_parent","no follow","no_follow"].includes(k))return "";err("unknown layer reference "+String(v).slice(0,80));};
  const rgb=v=>typeof v==="string"&&/^#[0-9a-f]{3}$/i.test(v.trim())?"#"+v.trim().slice(1).split("").map(x=>x+x).join(""):typeof v==="string"?v.trim():v;
  const layers=raw.layers.map((l,i)=>({...l,id:"layer"+i,parent:resolve(l.parent,true),body:l.kind==="actor"?l.body:"slim",shirt:l.kind==="actor"?rgb(l.shirt):"#f6ce80",walk:l.kind==="actor"?l.walk:"stand",mirror:l.kind==="actor"?l.mirror:false,parts:l.parts?.map(p=>({...p,fill:rgb(p.fill),stroke:rgb(p.stroke)})),hands:l.kind==="actor"?l.hands:[]}));
- return validate2D({...raw,bg:rgb(raw.bg),focus:resolve(raw.focus),follow:resolve(raw.follow,true),layers});
+ const focusKey=keyOf(raw.focus);const focus=names.has(focusKey)?names.get(focusKey):["","none","null","root","world"].includes(focusKey)?(layers.find(l=>l.keys?.some(k=>["x","y","s","a","opacity"].some(f=>k[f]!==l.keys[0][f])))||layers[0])?.id:resolve(raw.focus);
+ return validate2D({...raw,bg:rgb(raw.bg),focus,follow:resolve(raw.follow,true),layers});
 }
 export function validate2D(s){
  if(!s||!paint(s.bg)||s.bg==="none"||typeof s.name!=="string"||s.name.length>160||!Array.isArray(s.layers)||s.layers.length<3||s.layers.length>24)err("scene");
