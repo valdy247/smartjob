@@ -19,7 +19,7 @@ export function sceneBeats(script){
  return Array.from({length:count},(_,i)=>{const from=Math.round(i*w.length/count),to=Math.round((i+1)*w.length/count);return {from,to,text:w.slice(from,to).join(" ")};});
 }
 // Isolated owner-authorized spatial revision; retain all original V4 receipts.
-const CHAIN_REVISION_ID="c1-14",CHAIN_REVISION_MARKER="V5 chain bounded recovery";
+const CHAIN_REVISION_ID="c1-14",CHAIN_REVISION_MARKER="V5 chain bounded graded recovery";
 const table=sb=>sb.from("overnight_queue_v1"),calls=(sb,id)=>sb.from(id===CHAIN_REVISION_ID?"autonomous_scene_calls_v5_chain":"autonomous_scene_calls_v4"),scenes=sb=>sb.from("autonomous_scenes_v4"),chainScenes=sb=>sb.from("autonomous_scenes_v5_chain");
 function chainOpening(raw,row,index,attempt){
  if(row.id!==CHAIN_REVISION_ID||index!==0)return raw;
@@ -119,10 +119,12 @@ async function sheet(scene,lowMemory=false){
 async function judge(sb,row,index,beat,scene,prev,stage,requestFn=request){
  const image=await sheet(scene,row.id===CHAIN_REVISION_ID);
  const text=rubric+"\nReview the three actual rendered frames LEFT to RIGHT (start, middle, end). Assess one scene only. The video has captions added later. Do not assume a missing caption is an error. Previous approved composition: "+context(prev)+"\nExact narration: "+beat.text+"\nReturn JSON {pass:boolean,score:integer from 0 to 100,issues:[{problem:string,fix:string}],summary:string}. Pass only if score >= 80 and no concrete visual defect requires a repair. Check physical action, scale, narrative relevance, visual hierarchy, camera progression and lack of repeated diagrammatic composition. Don't reject a valid wide shot merely because its subject is not close. You cannot confirm sound or all intermediate frames.";
- const a=await requestFn(sb,row.id,index,stage,[{type:"input_text",text},image]);
+ const chainRubric=row.id===CHAIN_REVISION_ID?"\nFor this chain only: each issues item must include severity: blocking or suggestion. A blocking defect requires pass=false. A suggestion is an optional improvement, not a reason to fail an otherwise visually correct scene. Mark pass=true only if the scene is visually acceptable as delivered with score >=80. Use issues=[] if there are no issues. Preserve all optional suggestions for human review.":""; 
+ const a=await requestFn(sb,row.id,index,stage,[{type:"input_text",text:text+chainRubric},image]);
  if(typeof a?.pass!=="boolean"||!Number.isInteger(a.score)||a.score<0||a.score>100||!Array.isArray(a.issues)||a.issues.length>12||typeof a.summary!=="string")throw Error("Invalid audit result");
- const issues=a.issues.map(i=>({problem:String(i?.problem||"").slice(0,500),fix:String(i?.fix||"").slice(0,500)}));
- return {pass:a.pass&&a.score>=80&&issues.length===0,score:a.score,issues,summary:a.summary.slice(0,1200)};
+ const issues=a.issues.map(i=>({problem:String(i?.problem||"").slice(0,500),fix:String(i?.fix||"").slice(0,500),...(row.id===CHAIN_REVISION_ID?{severity:i?.severity==="suggestion"?"suggestion":"blocking"}:{})}));
+ const blocking=row.id===CHAIN_REVISION_ID?issues.filter(i=>i.severity==="blocking"):issues;
+ return {pass:a.pass&&a.score>=80&&blocking.length===0,score:a.score,issues,summary:a.summary.slice(0,1200)};
 }
 export async function oneScene(sb,row,index,beat,total,prev,progress,{requestFn=request,sceneStore=scenes}={}){
  const store=sceneStore===scenes&&row.id===CHAIN_REVISION_ID?chainScenes:sceneStore;
