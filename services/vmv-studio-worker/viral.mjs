@@ -1,3 +1,4 @@
+import {readRoom,sendRoom,ownerRoomSettings} from "./creative-room.mjs";
 import {uuid as feedUuid,validateReuse,feedItem} from "./vmv-feed-reuse.mjs";
 import {studioSnapshot} from "./studio-progress.mjs";
 import {servePrivateMp4} from "./private-mp4.mjs";
@@ -335,6 +336,14 @@ if(parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&["GET","HEAD"].inclu
  return true;
 }
 if(!auth(req)){json(res,401,{error:"Unauthorized"});return true;}
+if(url.pathname==="/viral/creative-room"){
+ try{
+  if(req.method==="GET")json(res,200,await readRoom(db,50));
+  else if(req.method==="POST"){const a=await body(req);if(a.action==="settings")json(res,200,await ownerRoomSettings(db,a.settings));else if(a.action==="send")json(res,200,await sendRoom(db,"owner",a.message));else json(res,400,{error:"Operación inválida"});}
+  else json(res,405,{error:"Método no permitido"});
+ }catch(e){json(res,400,{error:/^(Invalid|Idea needs|Explicit|Message ID|Daily proposal|Reference must)/.test(String(e.message))?String(e.message):"Sala privada no disponible"});}
+ return true;
+}
 // Server-only store for authenticated, encrypted YouTube credentials.
 if(url.pathname==="/viral/youtube-connection"){
  try{
