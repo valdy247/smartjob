@@ -27,6 +27,17 @@ async function paidFetch(url,opts){const research=url.endsWith("/responses"),voi
 const jobs=new Map();
 function dbHeaders(){const k=process.env.VMV_SUPABASE_SECRET_KEY;if(!k||process.env.VMV_SUPABASE_URL!=="https://sxwxxnkjvtrscslcpudy.supabase.co")throw Error("VMV database not configured");return {apikey:k,...(k.startsWith("eyJ")?{Authorization:"Bearer "+k}:{})};}
 async function db(table,method="GET",data){const r=await fetch(process.env.VMV_SUPABASE_URL+"/rest/v1/"+table,{method,headers:{...dbHeaders(),"Accept-Profile":"vmv_viral","Content-Profile":"vmv_viral","Content-Type":"application/json",Prefer:"return=representation"},body:data===undefined?undefined:JSON.stringify(data),signal:AbortSignal.timeout(15000)});if(!r.ok){const e=await r.json().catch(()=>({}));const known=["Monthly budget unavailable","Emergency stop","Job already active"];throw Error(known.includes(e.message)?e.message:"VMV database "+r.status);}const raw=await r.text();if(!raw.trim()){if(table==="rpc/record_estimated_call")return null;throw Error("Respuesta vacía de Supabase: "+table.split("?")[0]);}try{return JSON.parse(raw);}catch{throw Error("Respuesta inválida de Supabase: "+table.split("?")[0]);}}
+// Read the same external receipts that Muse writes; absence is not proof of non-publication.
+async function publicationLabels(rows){
+ const ids=rows.map(v=>v.id).filter(feedUuid),map=new Map();
+ if(!ids.length)return map;
+ try{
+  const receipts=await db("muse_publication_receipts?select=video_id,network,external_post_id,reported_at&video_id=in.("+ids.join(",")+")");
+  for(const r of receipts){if(!ids.includes(r.video_id)||!["facebook","instagram"].includes(r.network))continue;const item=map.get(r.video_id)||{};item[r.network]={status:"reported_published",external_post_id:r.external_post_id,reported_at:r.reported_at};map.set(r.video_id,item);}
+  return map;
+ }catch{return null;}
+}
+function publicationState(map,id){return map===null?{available:false}:{available:true,facebook:map.get(id)?.facebook||{status:"unknown"},instagram:map.get(id)?.instagram||{status:"unknown"}};}
 async function persist(job,state){await db("jobs?id=eq."+job.id,"PATCH",{state,data:{step:job.step,voiceId:job.voiceId,audience:job.audience,downloadKey:job.downloadKey,duration:job.duration,questions:job.questions,socialCaption:job.socialCaption,title:job.title,coverData:job.coverData,events:job.events,directed:job.directed,inputHash:job.inputHash,cinemaReview:job.cinemaReview}});}
 async function storeVideo(job,file){const size=(await stat(file)).size;const stream=createReadStream(file);try{const r=await fetch(process.env.VMV_SUPABASE_URL+"/storage/v1/object/vmv-viral-media/"+job.id+".mp4",{method:"POST",headers:{...dbHeaders(),"Content-Type":"video/mp4","Content-Length":String(size)},body:stream,duplex:"half",signal:AbortSignal.timeout(120000)});if(!r.ok)throw Error("VMV storage "+r.status);}finally{stream.destroy();}}
 function videoFilename(topic){const slug=String(topic||"curiosidades variadas").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,90).replace(/-+$/,"");return "VMV-Viral-"+(slug||"curiosidades")+".mp4";}
@@ -378,7 +389,7 @@ if(req.method==="GET"&&url.pathname==="/viral/feed"){
   const raw=url.searchParams.get("offset")||"0";if(!/^\d{1,6}$/.test(raw)){json(res,400,{error:"Página inválida"});return true;}
   const offset=Number(raw),rows=await db("videos?status=eq.ready&select=id,topic,status,created_at,metadata,script&order=created_at.desc,id.desc&limit=25&offset="+offset),page=rows.slice(0,24);
   const records=page.length?await db("jobs?select=id,state,data&id=in.("+page.map(v=>v.id).join(",")+")"):[],byId=new Map(records.map(j=>[j.id,j]));
-  json(res,200,{videos:page.map(v=>feedItem(v,byId.get(v.id))).filter(Boolean),nextOffset:rows.length>24?offset+24:null});
+  const labels=await publicationLabels(page);json(res,200,{videos:page.map(v=>{const item=feedItem(v,byId.get(v.id));return item?{...item,publications:publicationState(labels,v.id)}:null;}).filter(Boolean),nextOffset:rows.length>24?offset+24:null});
  }catch{json(res,503,{error:"No se pudo cargar el Feed privado."});}return true;
 }
 if(req.method==="GET"&&url.pathname==="/viral/reuse"){
@@ -420,7 +431,7 @@ if(req.method==="GET"&&url.pathname==="/viral/production"){try{
  const running=records.filter(j=>["queued","working","processing"].includes(j.state)).map(j=>({id:j.id,title:j.data?.title||"Producción de video",state:j.state==="queued"?"queued":"processing",step:String(j.data?.step||"En producción").slice(0,160),createdAt:j.created_at}));
  const studio=studioSnapshot();json(res,200,{productions:[...studio.filter(j=>j.state!=="ready"),...running],latestReadyId:recent[0]?.id||null,checkedAt:new Date().toISOString()});
  }catch(e){json(res,503,{error:"No se pudo consultar la producción"});}return true;}
-if(req.method==="GET"&&url.pathname==="/viral/library"){try{const rows=await db("videos?select=id,created_at,topic,status,script,metadata,media_path&order=created_at.desc&limit=100");const records=await db("jobs?select=id,state,data&order=created_at.desc&limit=100");const byId=new Map(records.map(j=>[j.id,j]));json(res,200,{videos:rows.map(v=>({...v,coverData:byId.get(v.id)?.data?.coverData,videoUrl:v.status==="ready"&&byId.get(v.id)?.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+v.id+"/video?key="+byId.get(v.id).data.downloadKey:null}))});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
+if(req.method==="GET"&&url.pathname==="/viral/library"){try{const rows=await db("videos?select=id,created_at,topic,status,script,metadata,media_path&order=created_at.desc&limit=100");const records=await db("jobs?select=id,state,data&order=created_at.desc&limit=100");const byId=new Map(records.map(j=>[j.id,j]));const labels=await publicationLabels(rows);json(res,200,{videos:rows.map(v=>({...v,publications:publicationState(labels,v.id),coverData:byId.get(v.id)?.data?.coverData,videoUrl:v.status==="ready"&&byId.get(v.id)?.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+v.id+"/video?key="+byId.get(v.id).data.downloadKey:null}))});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/autopilot"){try{const [settings,decisions,experiments]=await Promise.all([db("settings?select=*"),db("decisions?select=*&order=created_at.desc&limit=20"),db("experiments?select=*&order=created_at.desc&limit=20")]);json(res,200,{settings:settings[0],decisions,experiments,executionEnabled:false});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/database"){try{await db("settings?select=id&limit=1");json(res,200,{connected:true});}catch(e){json(res,503,{connected:false,error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/facebook"){try{json(res,200,await readFacebookInsights());}catch(e){json(res,502,{error:safeErr(e)});}return true;}
