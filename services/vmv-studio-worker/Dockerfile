@@ -32,5 +32,6 @@ RUN node --check viral.mjs && node --test vmv-feed-reuse.test.mjs
 RUN node --check vmv-influencer-pilot.mjs && node --check vmv-influencer-spec.mjs && node --test vmv-influencer-spec.test.mjs
 RUN node --check vmv-engine-lab-runner.mjs && node --test vmv-engine-motion-lab.test.mjs
 RUN node --check vmv-engine-mesh-runner.mjs && node --test vmv-engine-mesh-lab.test.mjs
+RUN node --check vmv-narrative-runner.mjs && node --test vmv-narrative.test.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
