@@ -39,6 +39,11 @@ export function normalizeSceneV4(s,beat){
  }
  let left=160-objects.length;for(const o of objects){let extra=Math.min(left,o.repeat-1);o.repeat=1+extra;left-=extra;}
  const scene={from:beat.from,to:beat.to,environment:s.environment,bg:color(s.bg,"#dcece0"),ground:s.ground===null?null:color(s.ground,"#a5c5a0"),groundY:clamp(s.groundY,-1000,2400,700),camera,objects};
+ if(s.spatialRig&&s.spatialRig!=="none"){
+  const types=new Set(objects.map(o=>o.type)),allowed=s.spatialRig==="plumbing"&&types.has("toilet")&&(types.has("pipe_cutaway")||types.has("pipe"))||s.spatialRig==="linked_people"&&types.has("human_chain")||s.spatialRig==="energy"&&(types.has("digester")||types.has("power_station"));
+  if(!allowed||!["travel","orbit","reveal"].includes(s.spatialMove))throw Error("Spatial stage does not match scene objects");
+  scene.spatialRig=s.spatialRig;scene.spatialMove=s.spatialMove;
+ }
  return validateScene(scene);
 }
 function smooth01(t){return t*t*(3-2*t)}
