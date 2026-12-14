@@ -12,6 +12,7 @@ import {compileCinema} from "./vmv-cinema-language-v1.mjs";
 import {PILOT_IDS} from "./vmv-autonomous-director-v1.mjs";
 import {lowMemoryVisualAudit} from "./vmv-autonomous-director-v4.mjs";
 import {prepare2D} from "./vmv-2d-director.mjs";
+import {runCodePilot} from "./vmv-code-pilot.mjs";
 import {DYNAMIC_PREFIX,DYNAMIC_REVISION,isDynamicRow,readDirectorConfig} from "./vmv-director-config.mjs";
 import {compile2D,REVISION as REVISION_2D} from "./vmv-2d-scene.mjs";
 import {BRIAN_C,wordsFromAlignment} from "./directed-render.mjs";
@@ -153,7 +154,7 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
    if(!didWork&&!shouldStop()){
     const active=await sb.from("overnight_queue_v1").select("id").eq("state","working").limit(1);
     if(active.error)throw Error("Queue activity check failed");
-    if(!active.data?.length)didWork=await prepare2D(sb,{shouldStop,tryCommercialSlot,releaseCommercialSlot});
+    if(!active.data?.length){didWork=await runCodePilot(sb,{shouldStop,tryCommercialSlot,releaseCommercialSlot});if(!didWork)didWork=await prepare2D(sb,{shouldStop,tryCommercialSlot,releaseCommercialSlot});}
    }
    await pause(didWork?1000:15000);
   }catch(e){console.error("overnight_queue_error",String(e.message).slice(0,160));await pause(30000)}
