@@ -59,6 +59,10 @@ if(process.env.VMV_MESH_LAB==="mesh-lab-002"){
  const {runMeshLab}=await import("./vmv-engine-mesh-runner.mjs");
  void runMeshLab({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("mesh_lab_unavailable"));
 }
+if(process.env.VMV_HEART_CINEMA==="heart-world-cinema-001"){
+ const {runHeartCinema}=await import("./vmv-heart-cinema-final.mjs");
+ void runHeartCinema({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("heart_cinema_unavailable"));
+}
 if(process.env.VMV_BLOOD_CINEMA==="blood-world-cinema-001"){
  const {runBloodCinema}=await import("./vmv-blood-cinema-final.mjs");
  void runBloodCinema({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("blood_cinema_unavailable"));
