@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 COPY *.mjs ./
+COPY vmv-code-render.py ./
 COPY commercial/beta/beta-core.mjs ./
 COPY commercial/queue/queue-core.mjs commercial/queue/queue-render.mjs commercial/queue/queue-worker.mjs commercial/queue/queue.test.mjs ./
 COPY commercial/cinema/*.mjs ./cinema/
@@ -53,5 +54,6 @@ RUN node --check vmv-spatial-stage-v5.mjs && node vmv-spatial-stage-v5.mjs --sel
 RUN node --check creative-room.mjs && node --check creative-room-worker.mjs && node creative-room-worker.mjs --self-test
 RUN node --check vmv-2d-scene.mjs && node vmv-2d-scene.mjs --self-test && node --check vmv-2d-director.mjs && node vmv-2d-director.mjs --self-test && node --check vmv-overnight-runner.mjs
 RUN node --check viral.mjs && node --test library-delete.test.mjs
+RUN node --check vmv-code-pilot.mjs && node --test vmv-openai-budget.test.mjs && python3 -m py_compile vmv-code-render.py
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
