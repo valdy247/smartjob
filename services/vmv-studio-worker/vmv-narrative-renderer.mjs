@@ -54,21 +54,21 @@ function sweptHair(t,headX,floorY){
 }
 function stage(s,t){const q=S(t),phase=t*Math.PI*4,body=s.body, h=pose(body,"normal",0).r.height;
  switch(s.action){
- case "cut": {const x=244,y=484,k=1.22/h,cx=378,cy=270,work=ease(t,.10,.80),reach=ease(t,0,.12)*(1-ease(t,.86,1)),u=.15+.75*work,theta=Math.PI*(1+u),blade=[cx+46*Math.cos(theta),cy+53*Math.sin(theta)],angle=-12+70*work;
- const center=[blade[0]-25*Math.cos(radians(angle)),blade[1]-25*Math.sin(radians(angle))],grip=mix([x+42,cy+72],center,reach),w=[(grip[0]-x)/k,(grip[1]-y)/k];
+ case "cut": {const work=ease(t,.10,.80),x=L(248,318,work),y=484,k=1.22/h,cx=378,cy=270,reach=ease(t,0,.12)*(1-ease(t,.86,1)),u=.15+.75*work,theta=Math.PI*(1+u),blade=[cx+46*Math.cos(theta),cy+53*Math.sin(theta)],angle=-12+70*work;
+ const center=[blade[0]-25*Math.cos(radians(angle)),blade[1]-25*Math.sin(radians(angle))],grip=mix([x+36,cy+50],center,reach),w=[(grip[0]-x)/k,(grip[1]-y)/k];
  const hairTop=P("M-45 0 Q-51 -68 4 -59 Q51 -63 45 0 Q0 -27 -45 0Z","#49332d",ink,2.3);
  const clip='<clipPath id="remaining"><rect x="'+N(-47+96*work)+'" y="-70" width="'+N(96*(1-work))+'" height="85"/></clipPath>';
  return shop()+shadow(cx,490,67,10)+R(cx-58,cy+49,110,131,"#455a60",16,ink,2)+R(cx-9,cy+179,18,36,"#8daba7",4,ink,2)+E(cx,cy+218,57,9,"#405b61",ink,2)+
  person(s,x,y,k,0,w)+G(cx,cy,1,E(0,0,45,52,"#d8a37d",ink,2.6)+E(33,8,9,12,"#e4b38c",ink,1.4)+E(16,-3,3,5,ink)+P("M10 18 Q20 22 26 16","none","#8e594d",1.8)+P("M-16 43 V65 H15 V43","#d8a37d",ink,2)+clip+'<g clip-path="url(#remaining)">'+hairTop+'</g>'+P("M-32 57 Q0 73 33 57 Q53 62 65 110 L77 172 Q0 187 -73 172 L-61 104 Q-49 63 -32 57Z","url(#cape)",ink,2)+P("M-27 77 Q-18 116 -38 163 M25 77 Q38 128 46 164","none","#8aaca9",2))+
  A(grip[0],grip[1],angle,R(-13,-7,34,14,"#314b58",5,ink,2)+R(-9,-4,20,3,"#819a9d",1)+R(20,-9,7,18,"#dae5df",2,ink,1)+Array.from({length:5},(_,i)=>P("M25 "+(-6+i*3)+" h4","none","#748d90",1)).join(""))+gripHand(grip[0]-3,grip[1]+3,angle,.9)+sweptHair(work,cx,483);}
- case "sweep": {const x=171,y=488,k=1.22/h,stroke=Math.sin(t*Math.PI*6),sweep=ease(t,.06,.89),foot=[L(410,325,sweep)+18*stroke,478],top=[x+12,276],g1=mix(top,foot,.48),g2=mix(top,foot,.35),w=g1.map((v,i)=>(v-[x,y][i])/k),w2=g2.map((v,i)=>(v-[x,y][i])/k);
+ case "sweep": {const x=171,y=488,k=1.22/h,stroke=Math.sin(t*Math.PI*6),sweep=ease(t,.06,.89),foot=[L(410,325,sweep)+18*stroke,478],top=[x+12,276],g1=mix(top,foot,.22),g2=mix(top,foot,.12),w=g1.map((v,i)=>(v-[x,y][i])/k),w2=g2.map((v,i)=>(v-[x,y][i])/k);
  return shop()+shadow(x,489,50)+pile(L(388,325,sweep),487,1)+person(s,x,y,k,0,w,1,w2)+P("M"+N(top[0])+" "+N(top[1])+" L"+N(foot[0])+" "+N(foot[1]),"none","#936c42",6)+G(foot[0],foot[1],1,R(-34,-9,68,12,"#bc925a",4,ink,2)+Array.from({length:19},(_,i)=>P("M"+(-29+i*3.2)+" 2 v10","none","#8d693d",1.9)).join(""))+gripHand(...g1,20,1)+gripHand(...g2,20,.85);
 }
- case "bag": {const x=208,y=489,k=1.22/h,lift=ease(t,.24,.69),pour=ease(t,.64,.88),pan=mix([324,467],[390,350],lift),g=[pan[0]-70,pan[1]-65],w=[(g[0]-x)/k,(g[1]-y)/k],angle=-42*pour;
+ case "bag": {const lift=ease(t,.24,.69),x=L(208,238,lift),y=489,k=1.22/h,pour=ease(t,.64,.88),pan=mix([324,467],[390,350],lift),g=[pan[0]-90,pan[1]-140],w=[(g[0]-x)/k,(g[1]-y)/k],angle=-42*pour;
  return shop()+shadow(419,489,52)+pile(324,487,1-ease(t,.03,.27))+person(s,x,y,k,0,w)+G(418,473,.86,P("M-39 -65 Q-49 -14 -43 9 Q0 23 46 7 L39 -65Z","#364b55",ink,2.8)+E(0,-65,39,12,"#172d38",ink,2)+P("M-32 -51 L-29 3 M27 -51 L23 4","none","#72848a",2))+P("M"+N(g[0])+" "+N(g[1])+" L"+N(pan[0])+" "+N(pan[1]),"none","#58757c",6)+A(pan[0],pan[1],angle,P("M-36 -6 H28 L39 8 H-39Z","#6d9190",ink,2)+pile(0,-6,Math.max(0,ease(t,.03,.27)*(1-pour))))+gripHand(...g,42)+Array.from({length:16},(_,i)=>{let u=clamp01((pour-i*.022)*1.6);return u>0&&u<1?strand(L(pan[0],418,u),L(pan[1],420,u*u),i,.8,i*17):""}).join("");
 }
  case "dispose": {const walk=ease(t,0,.50),lift=ease(t,.46,.72),release=ease(t,.73,.87),x=L(100,305,walk),y=494,k=1.20/h;
- const grip=mix([x+50,y-151],[x+66,y-218],lift),w=[(grip[0]-x)/k,(grip[1]-y)/k],bagTop=mix(grip,[430,408],release);
+ const grip=mix([x+44,y-166],[x+56,y-218],lift),w=[(grip[0]-x)/k,(grip[1]-y)/k],bagTop=mix(grip,[430,408],release);
  return street()+shadow(x,y,43)+person(s,x,y,k,t<.48?t*1.75:0,w)+bin(430,493,1.12,lift*(1-ease(t,.89,1)))+(release<1?carriedBag(bagTop[0],bagTop[1],.56,8*Math.sin(t*10)*(1-release)):"")+(t<.74?gripHand(...grip,0,1):"");
 }
  case "collect": {const q1=ease(t,.15,.48),tip=ease(t,.43,.66),down=ease(t,.72,.96),lift=q1*(1-down),bx=L(110,226,lift),by=L(494,347,lift),angle=tip*105*(1-down),opening=[bx,by-105],pivot=[226,394];
