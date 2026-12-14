@@ -25,7 +25,7 @@ function person(s,x,y,scale,time,target=null,mirror=1){
 }
 function stage(s,t){const q=S(t),phase=t*Math.PI*4,body=s.body, h=pose(body,"normal",0).r.height;
  switch(s.action){
- case "cut": {const x=254,y=474,k=1.22,clientX=380,cy=270;
+ case "cut": {const x=254,y=474,k=1.22/h,clientX=380,cy=270;
  const angle=-25+12*Math.sin(phase),radian=angle*Math.PI/180, blade=[clientX-43+5*Math.sin(phase),cy-15-12*Math.cos(phase)],gx=blade[0]-28*Math.cos(radian)-16,gy=blade[1]-28*Math.sin(radian),w=[(gx-x)/k,(gy-y)/k];
  return shop()+R(clientX-48,cy+66,96,120,"#47596b",15,ink,3)+R(clientX-5,cy+185,10,47,"#75888a")+R(clientX-42,cy+232,84,10,"#60747a",4)+E(clientX,cy,46,52,"#e9b78e",ink,3)+P("M"+(clientX-44)+" "+cy+" Q"+(clientX-51)+" "+(cy-75)+" "+(clientX+4)+" "+(cy-56)+" Q"+(clientX+50)+" "+(cy-62)+" "+(clientX+44)+" "+cy+" Q"+clientX+" "+(cy-32-16*q)+" "+(clientX-44)+" "+cy+"Z","#47332c",ink,3)+E(clientX+13,cy+4,4,6,ink)+P("M"+(clientX-48)+" "+(cy+48)+" Q"+clientX+" "+(cy+62)+" "+(clientX+48)+" "+(cy+48)+" L"+(clientX+80)+" "+(cy+175)+" H"+(clientX-77)+"Z","#9eaaa2",ink,2)+person(s,x,y,k,0,w)+A(gx+16,gy,angle,R(-15,-7,39,14,"#3b596b",4,ink,2)+R(20,-9,8,18,"#b5c4c7",2))+pile(clientX,468,.2+.8*q)+Array.from({length:8},(_,i)=>P("M"+N(clientX+Math.sin(i*6+t*15)*44)+" "+N(cy+((t*230+i*21)%180))+" q5 4 0 7","none","#50382c",2)).join("");}
  case "sweep": {const x=170,y=488,k=1.34,sh=pose(body,"normal",0).arms[0].a,w=[sh[0]+(36+12*Math.sin(phase))*h,sh[1]+45*h],gx=x+w[0]*k,gy=y+w[1]*k,bx=320+44*Math.sin(phase);
