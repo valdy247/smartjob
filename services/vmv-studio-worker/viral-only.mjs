@@ -59,6 +59,10 @@ if(process.env.VMV_MESH_LAB==="mesh-lab-002"){
  const {runMeshLab}=await import("./vmv-engine-mesh-runner.mjs");
  void runMeshLab({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("mesh_lab_unavailable"));
 }
+if(process.env.VMV_DOCUMENTARY_FINAL==="cabello-final-001"){
+ const {runFinalDocumentary}=await import("./vmv-documentary-final.mjs");
+ void runFinalDocumentary({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("documentary_final_unavailable"));
+}
 if(process.env.VMV_DOCUMENTARY_VOICE_REVISION==="cabello-oceanos-neural-001"){
  const {runDocumentaryVoiceRevision}=await import("./vmv-documentary-voice-revision.mjs");
  void runDocumentaryVoiceRevision({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("documentary_voice_unavailable"));
