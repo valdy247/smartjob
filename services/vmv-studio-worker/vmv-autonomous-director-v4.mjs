@@ -13,16 +13,23 @@ export function sceneBeats(script){
  if(count<6||w.length>count*3)throw Error("V4 pilot scene count exceeds budget");
  return Array.from({length:count},(_,i)=>{const from=Math.round(i*w.length/count),to=Math.round((i+1)*w.length/count);return {from,to,text:w.slice(from,to).join(" ")};});
 }
-const table=sb=>sb.from("overnight_queue_v1"),calls=sb=>sb.from("autonomous_scene_calls_v4"),scenes=sb=>sb.from("autonomous_scenes_v4");
+// Isolated owner-authorized spatial revision; retain all original V4 receipts.
+const CHAIN_REVISION_ID="c1-14",CHAIN_REVISION_MARKER="V5 chain authorized revision";
+const table=sb=>sb.from("overnight_queue_v1"),calls=(sb,id)=>sb.from(id===CHAIN_REVISION_ID?"autonomous_scene_calls_v5_chain":"autonomous_scene_calls_v4"),scenes=sb=>sb.from("autonomous_scenes_v4"),chainScenes=sb=>sb.from("autonomous_scenes_v5_chain");
+function chainOpening(raw,row,index,attempt){
+ if(row.id!==CHAIN_REVISION_ID||index!==0)return raw;
+ if(!raw||!Array.isArray(raw.objects)||raw.objects.length<6)throw Error("Opening scene must contain a valid spatial design");
+ return {...raw,focus:0,spatialRig:"linked_people",spatialMove:attempt?"orbit":"travel",objects:raw.objects.map((o,i)=>i===0?{...o,type:"human_chain"}:o)};
+}
 async function request(sb,id,index,stage,content,structured=null){
  if(!PILOT_IDS_V4.includes(id)||!Number.isInteger(index)||index<0||index>11||!["design","audit","repair","reaudit"].includes(stage))throw Error("Outside pilot");
  if(!process.env.OPENAI_API_KEY)throw Error("OpenAI credential unavailable");
  const text=content.filter(x=>x.type==="input_text").map(x=>x.text).join("\n");
  if(Buffer.byteLength(text)>8500||content.filter(x=>x.type==="input_image").length>1)throw Error("Request exceeds reserved budget");
- const key={job_id:id,scene_index:index,stage},read=await calls(sb).select("status,result").match(key).maybeSingle();
+ const key={job_id:id,scene_index:index,stage},read=await calls(sb,id).select("status,result").match(key).maybeSingle();
  if(read.error)throw Error("Scene receipt read failed");
  if(read.data){if(read.data.status==="completed"&&read.data.result)return read.data.result;throw Error("Previous API request unresolved; no automatic duplicate");}
- const reserved=await calls(sb).insert({...key,reserved_micros:RESERVE,model:MODEL});
+ const reserved=await calls(sb,id).insert({...key,reserved_micros:RESERVE,model:MODEL});
  if(reserved.error)throw Error("Scene reservation failed");
  let status="unknown",result=null,usage=null;
  try{
@@ -34,7 +41,7 @@ async function request(sb,id,index,stage,content,structured=null){
   if(!output||output.length>50000)throw Error("Invalid scene response");
   result=JSON.parse(output);status="completed";
  }finally{
-  const write=await calls(sb).update({status,result,usage,updated_at:new Date().toISOString()}).match(key).select("stage");
+  const write=await calls(sb,id).update({status,result,usage,updated_at:new Date().toISOString()}).match(key).select("stage");
   if(write.error||write.data?.length!==1)throw Error("Scene receipt save failed; stop to prevent duplicate charge");
  }
  return result;
@@ -58,15 +65,16 @@ async function judge(sb,row,index,beat,scene,prev,stage,requestFn=request){
  return {pass:a.pass&&a.score>=80&&issues.length===0,score:a.score,issues,summary:a.summary.slice(0,1200)};
 }
 export async function oneScene(sb,row,index,beat,total,prev,progress,{requestFn=request,sceneStore=scenes}={}){
- const old=await sceneStore(sb).select("status,scene,audit,narration").match({job_id:row.id,scene_index:index}).maybeSingle();
+ const store=sceneStore===scenes&&row.id===CHAIN_REVISION_ID?chainScenes:sceneStore;
+ const old=await store(sb).select("status,scene,audit,narration").match({job_id:row.id,scene_index:index}).maybeSingle();
  if(old.error)throw Error("Scene checkpoint read failed");
  if(old.data){if(old.data.narration!==beat.text)throw Error("Narration checkpoint mismatch");if(old.data.status==="accepted"){validateScene(old.data.scene);return {scene:old.data.scene,audit:old.data.audit};}throw Error("Scene "+(index+1)+" previously rejected; requires new authorized revision");}
  let feedback="",last=null,review=null,priorRaw=null;
  for(let attempt=0;attempt<2;attempt++){
   const phase=attempt?"repair":"design";await progress(index,phase);
-  const inputs=[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)+(attempt&&priorRaw?"\nPrevious design, including the geometry and rig choice, to revise: "+JSON.stringify(priorRaw).slice(0,1000):"")}];
+  const inputs=[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)+(row.id===CHAIN_REVISION_ID&&index===0?"\nMANDATORY opening: linked_people spatial rig, actual connected hands, camera travel or orbit; include human_chain as the focal asset.":"")+(attempt&&priorRaw?"\nPrevious design, including the geometry and rig choice, to revise: "+JSON.stringify(priorRaw).slice(0,1000):"")}];
   if(attempt&&last){try{inputs.push(await sheet(last));}catch{}}
-  const raw=await requestFn(sb,row.id,index,phase,inputs,schema);priorRaw=raw;
+  const proposed=await requestFn(sb,row.id,index,phase,inputs,schema);const raw=chainOpening(proposed,row,index,attempt);priorRaw=raw;
   try{
    last=normalizeSceneV4(raw,beat);
    await progress(index,attempt?"reaudit":"audit");
@@ -80,7 +88,7 @@ export async function oneScene(sb,row,index,beat,total,prev,progress,{requestFn=
   }
  }
  const accepted=review?.pass===true;
- const save=await sceneStore(sb).insert({job_id:row.id,scene_index:index,narration:beat.text,status:accepted?"accepted":"rejected",scene:last,audit:review||{pass:false,summary:"No valid scene"}});
+ const save=await store(sb).insert({job_id:row.id,scene_index:index,narration:beat.text,status:accepted?"accepted":"rejected",scene:last,audit:review||{pass:false,summary:"No valid scene"}});
  if(save.error)throw Error("Scene checkpoint save failed");
  if(!accepted)throw Error("Scene "+(index+1)+" rejected after one correction: "+(review?.summary||feedback).slice(0,125));
  return {scene:last,audit:review};
@@ -89,7 +97,8 @@ export async function prepareAutonomousV4(sb,shouldStop=()=>false){
  if(process.env.VMV_AUTONOMOUS_DIRECTOR!=="pilot-v4")return false;
  const q=await table(sb).select("id,title,script,state,position,failure,video_id,previous_video_id").in("id",PILOT_IDS_V4).eq("state","failed").order("position");
  if(q.error)throw Error("V4 queue read failed");
- const row=(q.data||[]).find(x=>String(x.failure).startsWith("V3:")||String(x.failure).startsWith("V4 interrupted"));
+ const rows=q.data||[];
+ const row=rows.find(x=>x.id===CHAIN_REVISION_ID&&String(x.failure).startsWith(CHAIN_REVISION_MARKER))||rows.find(x=>String(x.failure).startsWith("V3:")||String(x.failure).startsWith("V4 interrupted"));
  if(!row)return false;
  const beats=sceneBeats(row.script),claim=await table(sb).update({state:"working",failure:null,previous_video_id:row.previous_video_id||row.video_id,progress:{phase:"autonomous-director",version:4,stage:"start",completed:0,total:beats.length},updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","failed").select("id");
  if(claim.error)throw Error("V4 claim failed");if(claim.data?.length!==1)return false;
@@ -105,7 +114,7 @@ export async function prepareAutonomousV4(sb,shouldStop=()=>false){
   }
   const plan={scenes:approved},module=compileCinema(plan,row.script);
   await visualAudit(module.frame,approved.map((_,i)=>"scene"+i),sharp);
-  await save({state:"prepared",failure:null,autonomous_plan:plan,autonomous_audit:{pass:true,version:4,sceneAudits:audits,summary:"Every scene passed local raster checks and individual AI review; human review required."},progress:{phase:"autonomous-director",version:4,stage:"approved-for-render",completed:beats.length,total:beats.length}});
+  await save({state:"prepared",failure:null,autonomous_plan:plan,autonomous_audit:{pass:true,version:4,sceneAudits:audits,...(row.id===CHAIN_REVISION_ID?{spatialRevision:"v5-chain",openingRig:approved[0]?.spatialRig}:{}),summary:"Every scene passed local raster checks and individual AI review; human review required."},progress:{phase:"autonomous-director",version:4,stage:"approved-for-render",completed:beats.length,total:beats.length}});
   console.log("autonomous_v4_prepared",row.id);return true;
  }catch(e){await save({state:"failed",failure:("V4: "+String(e.message)).slice(0,200),progress:{phase:"autonomous-director",version:4,stage:"blocked",completed:approved.length,total:beats.length}});console.error("autonomous_v4_blocked",row.id,String(e.message).slice(0,160));return true;}
 }
@@ -122,5 +131,8 @@ if(process.argv.includes("--self-test")){
   const ss=normalizeSceneV4(rr,b[0]);if(ss.spatialRig!==rig)throw Error("Spatial selection failed "+rig);
   await visualAudit((_,t)=>renderScene(ss,t),[rig],sharp);
  }
- console.log("V5 spatial selection, rendered motion, and exact assembly self-tests passed");
+ const forced=chainOpening(raw,{id:CHAIN_REVISION_ID},0,0);if(forced.spatialRig!=="linked_people"||forced.objects[0].type!=="human_chain")throw Error("Chain opening selection");
+ const opening=normalizeSceneV4(forced,b[0]);await visualAudit((_,t)=>renderScene(opening,t),["chain-opening"],sharp);
+ if(chainOpening(raw,{id:"other"},0,0)!==raw||chainOpening(raw,{id:CHAIN_REVISION_ID},1,0)!==raw)throw Error("Chain revision isolation");
+ console.log("V5 spatial selection, rendered motion, exact assembly and chain isolation self-tests passed");
 }
