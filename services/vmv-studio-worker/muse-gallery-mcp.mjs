@@ -32,6 +32,19 @@ function formAuthorized(req,a){
  const cookie=String(req.headers.cookie||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(FORM_COOKIE+"="))?.slice(FORM_COOKIE.length+1);
  return typeof a.csrf==="string"&&/^[A-Za-z0-9_-]{43}$/.test(a.csrf)&&eq(cookie,a.csrf);
 }
+function showGeneratedKey(res,key){
+ const nonce=randomBytes(24).toString("base64url");
+ const script='<script nonce="'+nonce+'">'+
+ 'const field=document.getElementById("muse-key"),button=document.getElementById("copy-key"),status=document.getElementById("copy-status");'+
+ 'function selectKey(){field.focus();field.select();field.setSelectionRange(0,field.value.length);}'+
+ 'button.addEventListener("click",async()=>{let copied=false;try{if(navigator.clipboard&&navigator.clipboard.writeText){await navigator.clipboard.writeText(field.value);copied=true;}}catch(e){}'+
+ 'if(!copied){try{selectKey();copied=document.execCommand("copy");}catch(e){}}'+
+ 'if(copied){button.textContent="¡Clave copiada!";status.textContent="Ahora pégala en el formulario seguro de Muse.";}else{selectKey();status.textContent="Clave seleccionada. Mantén pulsado el texto y toca Copiar.";}});'+
+ 'document.getElementById("select-key").addEventListener("click",()=>{selectKey();status.textContent="Mantén pulsado el texto seleccionado y toca Copiar.";});'+
+ '</script>';
+ const page='<h1>Clave de Muse generada</h1><p>URL MCP: <code>'+ROOT+'/muse/mcp</code></p><p>Autenticación: API key (Authorization: Bearer).</p><p>Guarda esta clave en el formulario seguro de Muse. No la envíes por chat.</p><label for="muse-key">Tu nueva API Key</label><textarea id="muse-key" readonly rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" style="box-sizing:border-box;width:100%;font:16px monospace;padding:12px;border:1px solid #bbb;border-radius:9px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text">'+key+'</textarea><button type="button" id="copy-key">Copiar API Key</button><button type="button" id="select-key" style="background:#514862">Seleccionar clave</button><p id="copy-status" role="status" aria-live="polite">La clave se muestra una sola vez.</p><p>Caduca en 90 días. La clave anterior queda revocada. No se guarda la clave en texto plano.</p>'+script;
+ html(res,200,page,{"Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-"+nonce+"'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","Permissions-Policy":"clipboard-write=(self)","Set-Cookie":FORM_COOKIE+"=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"});
+}
 function validArgs(a,keys){return a&&typeof a==="object"&&!Array.isArray(a)&&Object.keys(a).every(k=>keys.includes(k));}
 async function ready(ctx,id){if(!uuid(id))throw Error("Invalid video ID");const r=await ctx.db("videos?id=eq."+id+"&status=eq.ready&select=id,topic,created_at,media_path,metadata&limit=1");if(!r?.[0]||r[0].media_path!==id+".mp4")throw Error("MP4 not available");return r[0];}
 async function signed(ctx,v){const r=await fetch(DB+"/storage/v1/object/sign/"+BUCKET+"/"+encodeURIComponent(v.media_path),{method:"POST",headers:{...ctx.dbHeaders(),"Content-Type":"application/json"},body:JSON.stringify({expiresIn:900}),signal:AbortSignal.timeout(15000),redirect:"error"});if(!r.ok)throw Error("Download signing failed");const a=await r.json();if(typeof a.signedURL!=="string")throw Error("Invalid download response");const u=new URL(a.signedURL.startsWith("/object/")?"/storage/v1"+a.signedURL:a.signedURL,DB);if(u.origin!==DB||u.pathname!=="/storage/v1/object/sign/"+BUCKET+"/"+v.media_path||!u.searchParams.has("token"))throw Error("Invalid signed download");return u.href;}
@@ -68,7 +81,8 @@ export function createMuseBridge(ctx,verifyOwner){return async(req,res)=>{
   const key=a.action==="rotate"?"vmvmuse_"+randomBytes(32).toString("base64url"):null;
   const rows=await ctx.db("muse_gallery_access?id=eq.1","PATCH",{key_hash:key?sha(key):null,expires_at:key?new Date(Date.now()+90*86400000).toISOString():null,updated_at:new Date().toISOString()});
   if(rows?.length!==1)throw Error("Key update not confirmed");
-  html(res,200,key?'<h1>Clave de Muse generada</h1><p>URL MCP: <code>'+ROOT+'/muse/mcp</code></p><p>Autenticación: API key (Authorization: Bearer).</p><p>Copia esta clave una sola vez en el campo seguro de Muse. No la envíes por chat.</p><input readonly aria-label="Clave de Muse" value="'+key+'"><p>Caduca en 90 días. La clave anterior quedó revocada. No se guarda la clave en texto plano.</p>':'<h1>Acceso de Muse revocado</h1><p>Ya no se pueden generar enlaces de descarga. Los enlaces emitidos previamente caducan en un máximo de 15 minutos.</p>',{"Set-Cookie":FORM_COOKIE+"=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"});return true;
+  if(key){showGeneratedKey(res,key);return true;}
+  html(res,200,'<h1>Acceso de Muse revocado</h1><p>Ya no se pueden generar enlaces de descarga. Los enlaces emitidos previamente caducan en un máximo de 15 minutos.</p>',{"Set-Cookie":FORM_COOKIE+"=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"});return true;
  }
  if(req.headers.origin&&req.headers.origin!==ROOT){json(res,403,{error:"forbidden"});return true;}
  if(!limit(req,"mcp",80)){json(res,429,{error:"rate_limited"});return true;}
@@ -121,5 +135,9 @@ if(process.argv.includes("--self-test")){
  if(noCookie.code!==403||!access.key_hash)throw Error("No-cookie CSRF allowed");
  const revoke=await request("/muse/connect","POST",{origin:"null",cookie},payload);
  if(revoke.code!==200||(await rpc("tools/list",{})).code!==401)throw Error("Revocation failed");
+ const next=await request("/muse/connect","GET",{}),nextCookie=next.headers["Set-Cookie"]?.split(";")[0],nextCsrf=next.content.match(/name="csrf" value="([A-Za-z0-9_-]{43})"/)?.[1];
+ const generated=await request("/muse/connect","POST",{origin:ROOT,cookie:nextCookie},"owner_token=test-owner-only&action=rotate&csrf="+nextCsrf);
+ const generatedKey=generated.content.match(/>(vmvmuse_[A-Za-z0-9_-]{43})<\/textarea>/)?.[1];
+ if(generated.code!==200||!generatedKey||access.key_hash!==sha(generatedKey)||!generated.content.includes('id="copy-key"')||!generated.content.includes('navigator.clipboard.writeText')||!generated.headers["Content-Security-Policy"]?.includes("script-src 'nonce-"))throw Error("Secure copy page test failed");
  console.log("Muse MCP access, tool scope, receipt and revocation self-test passed");
 }
