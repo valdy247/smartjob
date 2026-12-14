@@ -1,5 +1,5 @@
 // Executable motion language: bounded data, never eval or generated source code.
-const limits={lift:[0,100],foot:[0,110],spread:[12,42],arm:[-150,150],lean:[-18,18]};
+const limits={lift:[-40,100],foot:[0,110],spread:[12,42],arm:[-150,150],lean:[-18,18]};
 const keys=Object.keys(limits);
 export function validateMotion(m){
  if(!m||typeof m.name!=="string"||!m.name.trim()||m.name.length>70||!Array.isArray(m.frames)||m.frames.length<5||m.frames.length>12)throw Error("Invalid motion");
