@@ -55,6 +55,10 @@ if(process.env.VMV_ENGINE_LAB==="motion-lab-001"){
  const {runEngineLab}=await import("./vmv-engine-lab-runner.mjs");
  void runEngineLab({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("engine_lab_unavailable"));
 }
+if(process.env.VMV_MESH_LAB==="mesh-lab-002"){
+ const {runMeshLab}=await import("./vmv-engine-mesh-runner.mjs");
+ void runMeshLab({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("mesh_lab_unavailable"));
+}
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
