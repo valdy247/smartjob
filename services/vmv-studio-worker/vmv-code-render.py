@@ -1,6 +1,6 @@
 """Executed ONLY inside OpenAI's network-disabled disposable sandbox.
 Trusted renderer for the model's original Python animation program."""
-import sys, os, json, runpy, io, subprocess, shutil, math
+import sys, os, json, runpy, io, subprocess, shutil, math, traceback
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 540, 960
@@ -21,11 +21,15 @@ def main():
     def render(i, t):
         obj = draw(i, max(0, min(1, float(t))))
         if isinstance(obj, str):
-            if cairosvg is None:
-                raise RuntimeError("CairoSVG unavailable; return a PIL.Image instead")
             if len(obj) > 2000000:
                 raise RuntimeError("Oversized SVG")
-            data = cairosvg.svg2png(bytestring=obj.encode("utf8"), output_width=W, output_height=H, unsafe=False)
+            raw = obj.encode("utf8")
+            if shutil.which("rsvg-convert"):
+                data = subprocess.run(["rsvg-convert","-w",str(W),"-h",str(H)],input=raw,capture_output=True,timeout=15,check=True).stdout
+            elif cairosvg is not None:
+                data = cairosvg.svg2png(bytestring=raw, output_width=W, output_height=H, unsafe=False)
+            else:
+                raise RuntimeError("No supported SVG rasterizer in sandbox")
             obj = Image.open(io.BytesIO(data))
         if not isinstance(obj, Image.Image):
             raise TypeError("frame must return an SVG string or PIL.Image")
@@ -33,7 +37,7 @@ def main():
         if im.size != (W,H):
             im = im.resize((W,H), Image.Resampling.LANCZOS)
         return im
-    if mode == "preview":
+    if mode in ("preview", "all"):
         # Three independent samples per scene, printed labels only in review sheets.
         # Preserve readable frames without feeding a giant image back into the model.
         tw, th = 180, 320
@@ -44,13 +48,18 @@ def main():
             for j, s in enumerate(batch):
                 i = start+j
                 for k,t in enumerate((.08,.50,.92)):
-                    im=render(i,t).resize((tw,th),Image.Resampling.LANCZOS)
+                    try:
+                        im=render(i,t).resize((tw,th),Image.Resampling.LANCZOS)
+                    except Exception as exc:
+                        raise RuntimeError(f"Scene {i+1}, t={t}: {exc}") from exc
                     sheet.paste(im,(k*tw,j*(th+22)+22))
                 d.text((6,j*(th+22)+4), f"Scene {i+1} | early / middle / late", fill="white")
-            sheet.save(target+"_"+str(page)+".jpg", quality=86)
+            sheet.save(target+"_preview_"+str(page)+".jpg" if mode=="all" else target+"_"+str(page)+".jpg", quality=86)
         print("PREVIEW_OK",len(shots),flush=True)
-        return
-    if mode != "render":
+        if mode=="preview":
+            return
+        target += ".mp4"
+    if mode not in ("render","all"):
         raise ValueError("Invalid mode")
     ffmpeg=shutil.which("ffmpeg")
     if ffmpeg is None:
@@ -62,7 +71,10 @@ def main():
     try:
         for i,n in enumerate(counts):
             for j in range(n):
-                im=render(i,j/max(1,n-1))
+                try:
+                    im=render(i,j/max(1,n-1))
+                except Exception as exc:
+                    raise RuntimeError(f"Scene {i+1}, frame {j}: {exc}") from exc
                 proc.stdin.write(im.tobytes())
         proc.stdin.close()
         error=proc.stderr.read()
@@ -79,4 +91,8 @@ def main():
         if os.path.exists(partial):
             os.unlink(partial)
 if __name__=="__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        traceback.print_exc()
+        sys.exit(1)
