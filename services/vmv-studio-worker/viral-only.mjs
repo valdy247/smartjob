@@ -107,6 +107,8 @@ if(process.env.VMV_OVERNIGHT_QUEUE==="collection-20261214"){
  const {runOvernightQueue}=await import("./vmv-overnight-runner.mjs");
  void runOvernightQueue({tryCommercialSlot,releaseCommercialSlot,shouldStop:()=>stopping}).catch(e=>console.error("overnight_queue_unavailable",String(e.message).slice(0,160)));
 }
+const {runCreativeRoom}=await import("./creative-room-worker.mjs");
+void runCreativeRoom({tryCommercialSlot,releaseCommercialSlot,shouldStop:()=>stopping}).catch(e=>console.error("creative_room_unavailable",String(e.message).slice(0,150)));
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
