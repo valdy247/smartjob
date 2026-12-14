@@ -48,5 +48,6 @@ RUN node --check vmv-cinema-language-v1.mjs && node vmv-cinema-language-v1.mjs -
 RUN node --check vmv-cinema-adapter-v2.mjs && node vmv-cinema-adapter-v2.mjs --self-test
 RUN node --check vmv-cinematic-environments-v3.mjs
 RUN node --check muse-gallery-mcp.mjs && node muse-gallery-mcp.mjs --self-test && node --check chatgpt-mcp.mjs
+RUN node --check vmv-autonomous-director-v4.mjs && node vmv-autonomous-director-v4.mjs --self-test && node --check vmv-overnight-runner.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
