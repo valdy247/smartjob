@@ -32,7 +32,7 @@ export function createPoller({call,onData,onError,schedule=setTimeout,cancel=cle
    if(generation!==epoch||stopped)return;
    const s=raw?.structuredContent??raw?.result?.structuredContent??raw;
    if(raw?.isError||s?.error||s?.id!==job||!["queued","working","ready","failed"].includes(s.state))throw Error("No se confirmó el estado del video.");
-   failures=0;done=progressView(s).terminal;onData(s);
+   failures=0;done=s.monitor!==true&&progressView(s).terminal;onData(s);
   }catch(e){if(generation===epoch&&!stopped){failures++;if(failures>=3)done=true;onError(failures);}}
   finally{busy=false;if(rerun){rerun=false;queue(0);}else if(generation===epoch)queue(failures?POLL_MS*2**failures:POLL_MS);}
  }
