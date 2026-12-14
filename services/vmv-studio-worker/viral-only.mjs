@@ -59,7 +59,7 @@ if(process.env.VMV_MESH_LAB==="mesh-lab-002"){
  const {runMeshLab}=await import("./vmv-engine-mesh-runner.mjs");
  void runMeshLab({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("mesh_lab_unavailable"));
 }
-if(process.env.VMV_NARRATIVE_PILOT==="hair-journey-001"){
+if(["hair-journey-001","hair-journey-002"].includes(process.env.VMV_NARRATIVE_PILOT)){
  const {runNarrativePilot}=await import("./vmv-narrative-runner.mjs");
  void runNarrativePilot({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("narrative_pilot_unavailable"));
 }
