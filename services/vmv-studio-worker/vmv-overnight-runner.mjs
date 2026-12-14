@@ -10,7 +10,7 @@ import sharp from "sharp";
 import {visualAudit} from "./vmv-camera-director-v2.mjs";
 import {compileCinema} from "./vmv-cinema-language-v1.mjs";
 import {PILOT_IDS} from "./vmv-autonomous-director-v1.mjs";
-import {prepareAutonomousV4} from "./vmv-autonomous-director-v4.mjs";
+import {prepareAutonomousV4,lowMemoryVisualAudit} from "./vmv-autonomous-director-v4.mjs";
 const FPS=30;
 const normalize=s=>s.trim().replace(/\s+/g," ");
 const run=async(cmd,args,timeout=180000)=>(await promisify(execFile)(cmd,args,{timeout,maxBuffer:1024*1024})).stdout;
@@ -20,8 +20,22 @@ function stamp(t){let n=Math.round(t*100);return Math.floor(n/360000)+":"+String
 function groups(s){const w=s.split(/\s+/),n=Math.ceil(w.length/7);return Array.from({length:n},(_,i)=>w.slice(Math.round(i*w.length/n),Math.round((i+1)*w.length/n)).join(" "))}
 const assHeader="[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\nWrapStyle: 0\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Caption,DejaVu Sans,38,&H00FFFFFF,&H00FFFFFF,&H00473D26,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,2,50,50,125,1\nStyle: Note,DejaVu Sans,23,&H003D4E34,&H00FFFFFF,&H00F3F3E3,&H00000000,-1,0,0,0,100,100,0,0,1,2,0,8,40,40,38,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
 function validate(SHOTS,EXACT,frame){if(SHOTS.map(s=>s[1]).join(" ")!==EXACT)throw Error("Exact script mismatch");for(const [key,s]of SHOTS){if(groups(s).join(" ")!==s)throw Error("Subtitle mismatch");for(let j=0;j<=16;j++){const a=frame(key,j/16);if(/NaN|Infinity|undefined|<text\b/.test(a))throw Error("Invalid frame "+key);}}}
+// Bounded four-frame raster batches for the spatial chain. Process exit frees
+// SVG rasterizer memory; raw frames go to the existing encoder with backpressure.
+async function chainRasterBatch(dir,frame,key,offset,count,total){
+ if(!Number.isInteger(count)||count<1||count>4)throw Error("Invalid chain raster batch");
+ const bytes=720*1280*3;
+ for(let j=0;j<count;j++){
+  const svg=frame(key,(offset+j)/Math.max(1,total-1));
+  if(/<text\b/.test(svg)||svg.length>8*1024*1024)throw Error("Invalid chain frame");
+  await writeFile(path.join(dir,"chain-frame-"+j+".svg"),svg);
+ }
+ const {stdout}=await promisify(execFile)("ffmpeg",["-nostdin","-v","error","-threads","1","-f","image2","-c:v","librsvg","-width","720","-height","1280","-framerate",String(FPS),"-start_number","0","-i",path.join(dir,"chain-frame-%d.svg"),"-frames:v",String(count),"-filter_threads","1","-threads","1","-pix_fmt","rgb24","-f","rawvideo","pipe:1"],{encoding:"buffer",timeout:60000,killSignal:"SIGKILL",maxBuffer:bytes*count+65536});
+ if(stdout.length!==bytes*count)throw Error("Chain raster batch size mismatch");
+ return stdout;
+}
 export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommercialSlot,tableName="overnight_queue_v1"}){
- const VERSION=row.id,EXACT=normalize(row.script),frame=module.frame,SHOTS=module.plan(row.script);
+ const VERSION=row.id,EXACT=normalize(row.script),frame=module.frame,SHOTS=module.plan(row.script),boundedChain=tableName==="overnight_queue_v1"&&row.id==="c1-14"&&row.autonomous_audit?.spatialRevision==="v5-chain";
  if(!Array.isArray(SHOTS)||!SHOTS.length||SHOTS.some(x=>!Array.isArray(x)||typeof x[0]!=="string"||typeof x[1]!=="string"||!x[1].trim()))throw Error("Invalid director plan");
  const table=()=>sb.from(tableName);
  const claim=await table().update({state:"working",attempts:row.attempts+1,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","prepared").select("id");
@@ -29,7 +43,9 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  let dir,locked=false;
  async function save(fields){const {plan,...rest}=fields;const r=await table().update({...rest,...(plan?{progress:plan}:{}),updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("State write failed")}
  try{
- validate(SHOTS,EXACT,frame);const visualReport=await visualAudit(frame,SHOTS.map(x=>x[0]),sharp);await save({plan:{phase:"voice",total:SHOTS.length}});const until=Date.now()+120000;while(!(locked=tryCommercialSlot())){if(Date.now()>until)throw Error("Engine occupied");await new Promise(r=>setTimeout(r,2000))}
+ const lock=async()=>{const until=Date.now()+120000;while(!(locked=tryCommercialSlot())){if(Date.now()>until)throw Error("Engine occupied");await new Promise(r=>setTimeout(r,2000));}};
+ if(boundedChain)await lock();
+ validate(SHOTS,EXACT,frame);const visualReport=boundedChain?await lowMemoryVisualAudit(frame,SHOTS.map(x=>x[0])):await visualAudit(frame,SHOTS.map(x=>x[0]),sharp);await save({plan:{phase:"voice",total:SHOTS.length}});if(!locked)await lock();
  dir=await mkdtemp(path.join(tmpdir(),"vmv-overnight-"));sharp.concurrency(1);sharp.cache(false);
  const python="/opt/vmv-tts/bin/python",modelDir=path.join(tmpdir(),"vmv-piper-preview"),model=path.join(modelDir,"es_ES-sharvard-medium.onnx");await mkdir(modelDir,{recursive:true});try{await stat(model);await stat(model+".json")}catch{await run(python,["-m","piper_tts.download_voices","--data-dir",modelDir,"es_ES-sharvard-medium"],150000)}
  const audio=[],plans=[],cues=[];let clock=0;
@@ -46,14 +62,27 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  const list=path.join(dir,"audio.txt"),audioFile=path.join(dir,"all.wav"),ass=path.join(dir,"captions.ass"),out=path.join(dir,"final.mp4");
  await writeFile(list,audio.map(f=>"file '"+f+"'").join("\n"));await run("ffmpeg",["-y","-v","error","-f","concat","-safe","0","-i",list,"-c","copy",audioFile]);
  await writeFile(ass,assHeader+cues.map(c=>"Dialogue: 0,"+stamp(c.start)+","+stamp(c.end)+",Caption,,0,0,0,,"+c.text).join("\n"));
- const proc=spawn("ffmpeg",["-y","-v","error","-f","rawvideo","-pix_fmt","rgb24","-s","720x1280","-r",String(FPS),"-i","pipe:0","-i",audioFile,"-map","0:v","-map","1:a","-vf","ass="+ass,"-c:v","libx264","-preset","veryfast","-crf","21","-threads","2","-pix_fmt","yuv420p","-c:a","aac","-b:a","128k","-ar","44100","-af","highpass=f=70,alimiter=limit=0.92,apad","-t",String(clock),"-movflags","+faststart",out],{stdio:["pipe","ignore","pipe"]});
- let stderr="";proc.stderr.on("data",b=>{stderr=(stderr+b).slice(-500)});proc.stdin.on("error",()=>{});const done=once(proc,"close"),timer=setTimeout(()=>proc.kill("SIGKILL"),900000);
+ const proc=spawn("ffmpeg",["-y","-v","error","-f","rawvideo","-pix_fmt","rgb24","-s","720x1280","-r",String(FPS),"-i","pipe:0","-i",audioFile,"-map","0:v","-map","1:a","-filter_threads",boundedChain?"1":"2","-vf","ass="+ass,"-c:v","libx264","-preset","veryfast","-crf","21","-threads",boundedChain?"1":"2","-pix_fmt","yuv420p","-c:a","aac","-b:a","128k","-ar","44100","-af","highpass=f=70,alimiter=limit=0.92,apad","-t",String(clock),"-movflags","+faststart",out],{stdio:["pipe","ignore","pipe"]});
+ let stderr="";proc.stderr.on("data",b=>{stderr=(stderr+b).slice(-500)});proc.stdin.on("error",()=>{});const done=once(proc,"close"),timer=setTimeout(()=>proc.kill("SIGKILL"),boundedChain?1800000:900000);
  let cutCount=0,maxShot=0;
  // A shot can span multiple narration clauses; its camera and action use one continuous clock.
  const timeline=[];for(let i=0;i<plans.length;i++){const p=plans[i],last=timeline.at(-1);if(last&&last.key===p.key){last.indices.push(i);last.count+=p.count;}else timeline.push({key:p.key,indices:[i],count:p.count});}
  try{
   for(const shot of timeline){cutCount++;maxShot=Math.max(maxShot,shot.count/FPS);let offset=0;
-   for(const i of shot.indices){const p=plans[i];for(let j=0;j<p.count;j++){if(proc.exitCode!==null||proc.stdin.destroyed)throw Error("Encoder stopped "+stderr);const t=(offset+j)/Math.max(1,shot.count-1),svg=frame(shot.key,t);if(/<text\b/.test(svg))throw Error("Unexpected in-scene text");const buf=await sharp(Buffer.from(svg)).removeAlpha().raw().toBuffer();if(buf.length!==720*1280*3)throw Error("Frame size");if(!proc.stdin.write(buf))await Promise.race([once(proc.stdin,"drain"),done.then(()=>{throw Error("Encoder stopped "+stderr)})]);}
+   for(const i of shot.indices){const p=plans[i];
+    if(boundedChain){
+     const bytes=720*1280*3;
+     for(let j=0;j<p.count;){
+      if(proc.exitCode!==null||proc.stdin.destroyed)throw Error("Encoder stopped "+stderr);
+      const n=Math.min(4,p.count-j),batch=await chainRasterBatch(dir,frame,shot.key,offset+j,n,shot.count);
+      for(let k=0;k<n;k++){
+       if(proc.exitCode!==null||proc.stdin.destroyed)throw Error("Encoder stopped "+stderr);
+       const buf=batch.subarray(k*bytes,(k+1)*bytes);
+       if(!proc.stdin.write(buf))await Promise.race([once(proc.stdin,"drain"),done.then(()=>{throw Error("Encoder stopped "+stderr)})]);
+      }
+      j+=n;
+     }
+    }else for(let j=0;j<p.count;j++){if(proc.exitCode!==null||proc.stdin.destroyed)throw Error("Encoder stopped "+stderr);const t=(offset+j)/Math.max(1,shot.count-1),svg=frame(shot.key,t);if(/<text\b/.test(svg))throw Error("Unexpected in-scene text");const buf=await sharp(Buffer.from(svg)).removeAlpha().raw().toBuffer();if(buf.length!==720*1280*3)throw Error("Frame size");if(!proc.stdin.write(buf))await Promise.race([once(proc.stdin,"drain"),done.then(()=>{throw Error("Encoder stopped "+stderr)})]);}
     offset+=p.count;await save({plan:{phase:"render",completed:i+1,total:plans.length,duration:clock}});console.log("overnight_shot_ready",i+1,plans.length,p.duration.toFixed(2));}
   }
   proc.stdin.end();await save({plan:{phase:"montage",completed:plans.length,total:plans.length,duration:clock}});if((await done)[0]!==0)throw Error("Encoding failed "+stderr);
