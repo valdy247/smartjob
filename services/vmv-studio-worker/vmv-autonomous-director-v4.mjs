@@ -19,7 +19,7 @@ export function sceneBeats(script){
  return Array.from({length:count},(_,i)=>{const from=Math.round(i*w.length/count),to=Math.round((i+1)*w.length/count);return {from,to,text:w.slice(from,to).join(" ")};});
 }
 // Isolated owner-authorized spatial revision; retain all original V4 receipts.
-const CHAIN_REVISION_ID="c1-14",CHAIN_REVISION_MARKER="V5 chain authorized revision";
+const CHAIN_REVISION_ID="c1-14",CHAIN_REVISION_MARKER="V5 chain bounded recovery";
 const table=sb=>sb.from("overnight_queue_v1"),calls=(sb,id)=>sb.from(id===CHAIN_REVISION_ID?"autonomous_scene_calls_v5_chain":"autonomous_scene_calls_v4"),scenes=sb=>sb.from("autonomous_scenes_v4"),chainScenes=sb=>sb.from("autonomous_scenes_v5_chain");
 function chainOpening(raw,row,index,attempt){
  if(row.id!==CHAIN_REVISION_ID||index!==0)return raw;
