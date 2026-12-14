@@ -1,3 +1,4 @@
+import {ROOM_TOOLS,readRoom,sendRoom} from "./creative-room.mjs";
 // Private, single-owner VMV Viral MCP bridge. Production requires separate owner consent; no Facebook publishing tools.
 import {createMuseBridge} from "./muse-gallery-mcp.mjs";
 import {randomBytes,randomUUID,createHmac,createHash,timingSafeEqual} from "node:crypto";
@@ -105,7 +106,7 @@ function normalizeFile(f){
 const schemes=[{type:"oauth2",scopes:[SCOPE]}];
 const productionSchemes=[{type:"oauth2",scopes:[SCOPE,PRODUCE]}];
 const directedTool=(name,title,description,inputSchema,readOnlyHint=false)=>({name,title,description,inputSchema:{type:"object",additionalProperties:false,...inputSchema},annotations:{readOnlyHint,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:productionSchemes,_meta:{securitySchemes:productionSchemes}});
-const tools=[
+const tools=[...ROOM_TOOLS.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})),
  {name:"vmv_connection_status",title:"Comprobar conexión VMV Viral",description:"Verifica acceso a la biblioteca privada. No crea ni publica videos.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:schemes,_meta:{securitySchemes:schemes}},
  {name:"vmv_list_videos",title:"Consultar biblioteca VMV Viral",description:"Lista los videos terminados guardados en la biblioteca, con títulos, fechas, origen y duración.",inputSchema:{type:"object",properties:{limit:{type:"integer",minimum:1,maximum:30}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:schemes,_meta:{securitySchemes:schemes}},
  {name:"vmv_import_video",title:"Guardar MP4 en VMV Viral",description:"Importa un archivo MP4 de este chat a la biblioteca privada de VMV Viral sin cambiarlo. Máximo 50 MB. Adjunta el archivo real; no envíes un sandbox path como texto. No publica ni programa en Facebook.",inputSchema:{type:"object",$defs:{OpenAIFile:fileSchema},properties:{file:{$ref:"#/$defs/OpenAIFile"},title:{type:"string",minLength:1,maxLength:160},description:{type:"string",maxLength:5000},category:{type:"string",maxLength:100}},required:["file","title"],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:schemes,_meta:{securitySchemes:schemes,"openai/fileParams":["file"],ui:{resourceUri:IMPORT_URI,visibility:["model","app"]},"openai/outputTemplate":IMPORT_URI,"openai/widgetAccessible":true,"openai/toolInvocation/invoking":"Guardando MP4 en VMV Viral","openai/toolInvocation/invoked":"Transferencia a VMV Viral finalizada"}},
@@ -183,6 +184,8 @@ async function importVideo(a,ctx){
  }finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});importing=false;}
 }
 async function invoke(name,a,ctx,session){
+ if(name==="room_read"){if(!validScope(session?.scope))return result({error:"Conexión privada requerida"},true);return result(await readRoom(ctx.db,a.limit??50));}
+ if(name==="room_send"){if(!canProduce(session?.scope))return result({error:"Autoriza el permiso de producción."},true);return result(await sendRoom(ctx.db,"chatgpt",a));}
  if(name==="vmv_youtube_status"||name==="vmv_youtube_publish"){if(!canYouTube(session?.scope))return result({error:"Autoriza el permiso independiente de publicación de YouTube en VMV Viral."},true);try{const data=name==="vmv_youtube_status"?await ctx.youtubeStatus(a):await ctx.youtubePublish(a);return result(data,Boolean(data.error));}catch(e){return result({error:"No se pudo confirmar la operación. Consulta el registro de YouTube antes de repetir."},true);}}
  if(name==="vmv_facebook_insights"){if(!canInsights(session?.scope))return result({error:"Autoriza el permiso de estadísticas de Facebook en VMV Viral."},true);try{return result(await ctx.readFacebookInsights({limit:a?.limit}));}catch(e){return result({error:/^(Facebook no configurado|Facebook rechazó la consulta \(\d+\)|El límite de Reels)/.test(String(e.message))?String(e.message).slice(0,150):"No se pudieron consultar las estadísticas de Facebook."},true);}}
  if(Object.hasOwn(draftNames,name)){if(!canDraft(session?.scope))return result({error:"Autoriza el nuevo permiso de cola de preparación de VMV Viral."},true);try{return result(await ctx.manageDraft(draftNames[name],a));}catch(e){return result({error:String(e?.message||"No se pudo actualizar el borrador.").slice(0,240)},true);}}
