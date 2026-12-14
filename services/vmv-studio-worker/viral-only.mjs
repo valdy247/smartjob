@@ -59,6 +59,10 @@ if(process.env.VMV_MESH_LAB==="mesh-lab-002"){
  const {runMeshLab}=await import("./vmv-engine-mesh-runner.mjs");
  void runMeshLab({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("mesh_lab_unavailable"));
 }
+if(process.env.VMV_HAIR_WORLD_V2==="hair-world-cinema-002"){
+ const {runHairWorldV2}=await import("./vmv-hair-world-v2-final.mjs");
+ void runHairWorldV2({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("hair_world_v2_unavailable"));
+}
 if(process.env.VMV_HAIR_WORLD_CINEMA==="hair-world-cinema-001"){
  const {runHairWorldCinema}=await import("./vmv-hair-world-cinema-final.mjs");
  void runHairWorldCinema({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("hair_world_cinema_unavailable"));
