@@ -1,4 +1,4 @@
-import {stage} from "./vmv-narrative-renderer.mjs";
+import {stage,narrativeProp} from "./vmv-narrative-renderer.mjs";
 import {pose,drawCharacter,ik} from "./vmv-narrative-character.mjs";
 const I="#344e60",SKY="#e3f3f2",CREAM="#fff8eb",BLUE="#71c9dd",GREEN="#a9d1ab",TEAL="#509e91",GOLD="#f6ce80",CORAL="#e2a283";
 const N=x=>Math.round(x*100)/100,C=x=>Math.max(0,Math.min(1,x)),S=x=>C(x)**2*(3-2*C(x)),L=(a,b,t)=>a+(b-a)*t;
@@ -59,3 +59,6 @@ export function frame(kind,t){const [key,v="0"]=kind.split(":"),mode=Number(v);l
  else if(key==="work")s=workshop(t,mode===1);else if(key==="lab")s=lab(t,mode===1);else if(key==="ocean")s=ocean(t,mode);else if(key==="globe")s=globe(t);else if(key==="field")s=field(t,mode===1);else if(key==="fiber")s=fiber(t);else if(key==="compare")s=comparison(t);else if(key==="end")s=end(t);else throw Error("Unknown shot "+kind);
  return '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1280" viewBox="0 0 540 960"><defs><linearGradient id="roomwall" x2="0" y2="1"><stop stop-color="#fff0d5"/><stop offset="1" stop-color="#d8e9df"/></linearGradient><linearGradient id="floor" x2="0" y2="1"><stop stop-color="#d6e3d8"/><stop offset="1" stop-color="#a8c2b8"/></linearGradient><linearGradient id="glass" x2="1" y2="1"><stop stop-color="#b1d4d9"/><stop offset="1" stop-color="#e9f3ea"/></linearGradient><linearGradient id="cape" x2="1" y2="1"><stop stop-color="#e4ece3"/><stop offset="1" stop-color="#8fb2b2"/></linearGradient></defs>'+s+'</svg>';
 }
+
+// Reuse original artwork in new autonomous shots; no change to the approved film.
+export function documentaryProp(kind,t){if(kind==="tanker")return tanker(0,0,1,t);if(kind==="hair")return hair(0,0,36,18,32);if(kind==="mat")return mat(0,0,1);if(kind==="bag")return bag(0,0,1);return narrativeProp(kind,t);}
