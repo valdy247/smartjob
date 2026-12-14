@@ -44,5 +44,6 @@ RUN node --check vmv-blood-cinema.mjs && node --check vmv-blood-cinema-final.mjs
 RUN node --check vmv-supervised-director.mjs && node --check vmv-heart-cinema.mjs && node --check vmv-heart-cinema-final.mjs && node vmv-heart-cinema-final.mjs --self-test
 RUN node --check vmv-camera-director-v2.mjs && node --check vmv-supervised-director-v2.mjs && node --check vmv-heart-cinema-v2.mjs && node --check vmv-heart-cinema-v2-final.mjs && node vmv-heart-cinema-v2-final.mjs --self-test
 RUN node --check vmv-overnight-runner.mjs && node --check vmv-overnight-art.mjs && for f in vmv-overnight-c*.mjs; do node --check "$f" || exit 1; done
+RUN node --check vmv-cinema-language-v1.mjs && node vmv-cinema-language-v1.mjs --self-test && node --check vmv-autonomous-director-v1.mjs && node --check vmv-overnight-runner.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
