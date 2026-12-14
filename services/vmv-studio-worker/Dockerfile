@@ -43,5 +43,6 @@ RUN node vmv-cinematic-camera.mjs --self-test && node --check vmv-hair-world-v2.
 RUN node --check vmv-blood-cinema.mjs && node --check vmv-blood-cinema-final.mjs && node vmv-blood-cinema-final.mjs --self-test
 RUN node --check vmv-supervised-director.mjs && node --check vmv-heart-cinema.mjs && node --check vmv-heart-cinema-final.mjs && node vmv-heart-cinema-final.mjs --self-test
 RUN node --check vmv-camera-director-v2.mjs && node --check vmv-supervised-director-v2.mjs && node --check vmv-heart-cinema-v2.mjs && node --check vmv-heart-cinema-v2-final.mjs && node vmv-heart-cinema-v2-final.mjs --self-test
+RUN node --check vmv-overnight-runner.mjs && node --check vmv-overnight-art.mjs && for f in vmv-overnight-c*.mjs; do node --check "$f" || exit 1; done
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
