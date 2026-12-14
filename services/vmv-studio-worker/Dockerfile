@@ -34,5 +34,6 @@ RUN node --check vmv-engine-lab-runner.mjs && node --test vmv-engine-motion-lab.
 RUN node --check vmv-engine-mesh-runner.mjs && node --test vmv-engine-mesh-lab.test.mjs
 RUN node --check vmv-narrative-runner.mjs && node --test vmv-narrative.test.mjs
 RUN node --check vmv-documentary-voice-revision.mjs && node vmv-documentary-voice-revision.mjs --self-test
+RUN node --check vmv-documentary-final.mjs && node vmv-documentary-final.mjs --self-test
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
