@@ -12,7 +12,7 @@ import {compileCinema} from "./vmv-cinema-language-v1.mjs";
 import {PILOT_IDS} from "./vmv-autonomous-director-v1.mjs";
 import {lowMemoryVisualAudit} from "./vmv-autonomous-director-v4.mjs";
 import {prepare2D} from "./vmv-2d-director.mjs";
-import {DYNAMIC_REVISION,isDynamicRow,readDirectorConfig} from "./vmv-director-config.mjs";
+import {DYNAMIC_PREFIX,DYNAMIC_REVISION,isDynamicRow,readDirectorConfig} from "./vmv-director-config.mjs";
 import {compile2D,REVISION as REVISION_2D} from "./vmv-2d-scene.mjs";
 import {BRIAN_C,wordsFromAlignment} from "./directed-render.mjs";
 import {speechTimeline} from "./speech-timeline.mjs";
@@ -47,7 +47,7 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  const finalVoice=tableName==="overnight_queue_v1"&&row.id===WATER_FINAL&&row.state==="failed"&&row.failure===WATER_MARK;
  const waterRecovery=tableName==="overnight_queue_v1"&&row.id==="c1-23"&&row.state==="failed"&&row.failure==="water-drink-camera-v2-ready";
  const claimBase=table().update({state:"working",failure:null,attempts:row.attempts+1,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state",waterRecovery||finalVoice?"failed":"prepared");
- const claim=await (finalVoice?claimBase.eq("failure",WATER_MARK):waterRecovery?claimBase.eq("failure","water-drink-camera-v2-ready"):claimBase).select("id");
+ const claim=await (finalVoice?claimBase.eq("failure",WATER_MARK):waterRecovery?claimBase.eq("failure","water-drink-camera-v2-ready"):isDynamicRow(row)?claimBase.eq("source_note",row.source_note).eq("script",row.script):claimBase).select("id");
  if(claim.error)throw Error("Claim failed");if(claim.data?.length!==1)return;
  let dir,locked=false;
  async function save(fields){const {plan,...rest}=fields;const r=await table().update({...rest,...(plan?{progress:plan}:{}),updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("State write failed")}
@@ -145,7 +145,7 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
    for(const row of q.data||[]){
     if(shouldStop())return;
     if(!/^[a-zA-Z0-9_-]{1,80}$/.test(row.id))continue;if(!isDynamicRow(row)&&!/^c[12]-[0-9]{2}$/.test(row.id))continue;
-    let mod;try{if(row.autonomous_plan){if(!isDynamicRow(row)||row.autonomous_audit?.revision!==REVISION_2D||row.autonomous_audit?.dynamicRevision!==DYNAMIC_REVISION||row.autonomous_plan?.dynamicRevision!==DYNAMIC_REVISION)continue;if(row.autonomous_audit?.pass!==true)throw Error("2D plan lacks passing audit");if(JSON.stringify(readDirectorConfig(row))!==JSON.stringify(row.autonomous_audit.config))throw Error("Director config changed after review");mod=compile2D(row.autonomous_plan,row.script)}else {if(isDynamicRow(row))throw Error("Dynamic row lacks validated plan");mod=await import("./vmv-overnight-"+row.id+".mjs")}}catch(e){if(e.code==="ERR_MODULE_NOT_FOUND"&&String(e.message).includes("vmv-overnight-"+row.id+".mjs"))continue;await sb.from("overnight_queue_v1").update({state:"failed",failure:"Scene module import failed",updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared");continue}
+    let mod;try{if(row.autonomous_plan){if(!isDynamicRow(row)||row.autonomous_audit?.revision!==REVISION_2D||row.autonomous_audit?.dynamicRevision!==DYNAMIC_REVISION||row.autonomous_plan?.dynamicRevision!==DYNAMIC_REVISION)continue;if(row.autonomous_audit?.pass!==true)throw Error("2D plan lacks passing audit");if(JSON.stringify(readDirectorConfig(row))!==JSON.stringify(readDirectorConfig({source_note:DYNAMIC_PREFIX+JSON.stringify(row.autonomous_audit.config)})))throw Error("Director config changed after review");mod=compile2D(row.autonomous_plan,row.script)}else {if(isDynamicRow(row))throw Error("Dynamic row lacks validated plan");mod=await import("./vmv-overnight-"+row.id+".mjs")}}catch(e){if(e.code==="ERR_MODULE_NOT_FOUND"&&String(e.message).includes("vmv-overnight-"+row.id+".mjs"))continue;await sb.from("overnight_queue_v1").update({state:"failed",failure:"Scene module import failed",updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared");continue}
     try{await renderJob(sb,row,mod,{tryCommercialSlot,releaseCommercialSlot});}catch(e){await sb.from("overnight_queue_v1").update({state:"failed",failure:String(e.message).slice(0,200),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared")}
     didWork=true;break;
    }
