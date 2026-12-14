@@ -46,3 +46,16 @@ test("MCP progress calls are authorized, ready links only returned by existing j
   assert.equal((await run()).structuredContent.videoUrl,videoUrl);assert.deepEqual(calls,[[id,true]]);
  }finally{if(old===undefined)delete process.env.VMV_VIRAL_SECRET;else process.env.VMV_VIRAL_SECRET=old;}
 });
+
+test("narrative widget uses real count and the final video ID",async()=>{
+ const {narrativeStatus}=await import("./narrative-progress.mjs");
+ const videoId="44444444-4444-4444-8444-444444444444";
+ let row={id:"saliva-final-001",widget_id:id,state:"working",plan:{phase:"render",completed:4,total:28}};
+ const ctx={db:async()=>[row],savedJob:async(v)=>{assert.equal(v,videoId);return {state:"ready",downloadKey:key}},root:"https://smartjob-sfv5.onrender.com"};
+ const active=await narrativeStatus(ctx,id,true);
+ assert.equal(progressView(active).completed,4);assert.equal(progressView(active).total,28);assert.equal(progressView(active).stage,2);assert.equal(active.videoUrl,undefined);
+ row={...row,state:"review",video_id:videoId,plan:{duration:60,completed:28,total:28}};
+ const ready=await narrativeStatus(ctx,id,true);
+ assert.equal(ready.id,id);assert.equal(ready.state,"ready");assert.equal(ready.videoId,videoId);assert.ok(safeVideoUrl(ready));assert.equal(ready.published,false);
+ assert.equal(safeVideoUrl({...ready,videoId:id}),null);
+});
