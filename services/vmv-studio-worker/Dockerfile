@@ -51,5 +51,6 @@ RUN node --check muse-gallery-mcp.mjs && node muse-gallery-mcp.mjs --self-test &
 RUN node --check vmv-autonomous-director-v4.mjs && node vmv-autonomous-director-v4.mjs --self-test && node --check vmv-overnight-runner.mjs
 RUN node --check vmv-spatial-stage-v5.mjs && node vmv-spatial-stage-v5.mjs --self-test
 RUN node --check creative-room.mjs && node --check creative-room-worker.mjs && node creative-room-worker.mjs --self-test
+RUN node --check vmv-2d-scene.mjs && node vmv-2d-scene.mjs --self-test && node --check vmv-2d-director.mjs && node vmv-2d-director.mjs --self-test && node --check vmv-overnight-runner.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
