@@ -46,5 +46,6 @@ RUN node --check vmv-camera-director-v2.mjs && node --check vmv-supervised-direc
 RUN node --check vmv-overnight-runner.mjs && node --check vmv-overnight-art.mjs && for f in vmv-overnight-c*.mjs; do node --check "$f" || exit 1; done
 RUN node --check vmv-cinema-language-v1.mjs && node vmv-cinema-language-v1.mjs --self-test && node --check vmv-autonomous-director-v1.mjs && node --check vmv-overnight-runner.mjs
 RUN node --check vmv-cinema-adapter-v2.mjs && node vmv-cinema-adapter-v2.mjs --self-test
+RUN node --check vmv-cinematic-environments-v3.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
