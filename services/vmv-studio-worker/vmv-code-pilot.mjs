@@ -9,6 +9,7 @@ import sharp from "sharp";
 import {beats2D} from "./vmv-2d-scene.mjs";
 import {frame as approvedFrame} from "./vmv-overnight-c1-23.mjs";
 import {MODEL,CONTAINER_HOLD,ledgerSummary,reserveCall,settleCall} from "./vmv-openai-budget.mjs";
+import {runCodePilot as runNewScenePilot} from "./vmv-code-pilot-v2.mjs";
 import {backgroundResponse} from "./vmv-background-response.mjs";
 import {scenePrompt,combineScenes,sceneOutputCap,repairIndices} from "./vmv-scene-program.mjs";
 const PREFIX="vmvcode3:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
@@ -90,11 +91,12 @@ function auditResult(data,total){
  if(typeof a.pass!=="boolean"||!Number.isInteger(a.score)||a.score<0||a.score>100||!Array.isArray(a.blocking)||!Array.isArray(a.sceneScores)||a.sceneScores.length!==total||!a.sceneScores.every(x=>Number.isInteger(x)&&x>=0&&x<=100)||typeof a.summary!=="string")throw Error("Invalid visual audit");
  return {pass:a.pass&&a.score>=85&&a.blocking.length===0&&Math.min(...a.sceneScores)>=70,score:a.score,sceneScores:a.sceneScores,blocking:a.blocking.map(x=>String(x).slice(0,700)).slice(0,20),summary:a.summary.slice(0,1800)};
 }
-export async function runCodePilot(sb,{tryCommercialSlot,releaseCommercialSlot,shouldStop=()=>false}){
+export async function runCodePilot(sb,options){
+ const {tryCommercialSlot,releaseCommercialSlot,shouldStop=()=>false}=options;
  const table=()=>sb.from("overnight_queue_v1");
  const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").like("source_note",PREFIX+"%").order("position").limit(1);
  if(q.error)throw Error("Code pilot queue read failed");
- const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;
+ const row=q.data?.[0];if(!row)return runNewScenePilot(sb,options);if(shouldStop()||!tryCommercialSlot())return false;
  let dir,cid,claimed=false,timeline,stage="start",done=0,total=0,started=0;
  const ledger={model:MODEL,serviceTier:"default",rateVerifiedAt:"2026-12-14",calls:[]};
  const audit={revision:"code-scenes-recovery-v3",model:MODEL,pass:false,ledger,visualReviews:[],programs:[],sceneSources:[],sceneStatus:[]},cost=()=>ledgerSummary(ledger);
