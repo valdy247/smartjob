@@ -1,4 +1,6 @@
 import {readRoom,sendRoom,ownerRoomSettings} from "./creative-room.mjs";
+import {deleteLibraryVideo,strictUuid} from "./library-delete.mjs";
+import {createClient} from "@supabase/supabase-js";
 import {uuid as feedUuid,validateReuse,feedItem} from "./vmv-feed-reuse.mjs";
 import {studioSnapshot} from "./studio-progress.mjs";
 import {servePrivateMp4} from "./private-mp4.mjs";
@@ -328,6 +330,8 @@ if(req.method==="GET"&&parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&
  return true;
 }
 if(parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&["GET","HEAD"].includes(req.method)){
+ if(!strictUuid(parts[2])){json(res,404,{error:"Video no disponible"});return true;}
+ try{const v=await db("videos?id=eq."+parts[2]+"&select=status");if(v[0]?.status!=="ready"){json(res,404,{error:"Video no disponible"});return true;}}catch{json(res,503,{error:"Video no disponible"});return true;}
  if(!job){try{job=await savedJob(parts[2]);}catch{}}
  if(!job||job.state!=="ready"||typeof job.downloadKey!=="string"||!job.downloadKey||job.downloadKey!==url.searchParams.get("key")){json(res,404,{error:"Video no disponible"});return true;}
  try{
@@ -336,6 +340,24 @@ if(parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&["GET","HEAD"].inclu
  return true;
 }
 if(!auth(req)){json(res,401,{error:"Unauthorized"});return true;}
+if(req.method==="DELETE"&&url.pathname==="/viral/library"){
+ if(!tryCommercialSlot()){json(res,409,{error:"El servidor está procesando otro video. Intenta nuevamente."});return true;}
+ try{
+  const a=await body(req);
+  const out=await deleteLibraryVideo({id:a.id,confirmed:a.confirmed,db,
+   removeLocal:async id=>{const cached=jobs.get(id);if(cached?.video)await rm(cached.video,{force:true});jobs.delete(id);},
+   removeMedia:async name=>{
+    dbHeaders();
+    const client=createClient(process.env.VMV_SUPABASE_URL,process.env.VMV_SUPABASE_SECRET_KEY,{auth:{persistSession:false,autoRefreshToken:false}});
+    const bucket=client.storage.from("vmv-viral-media");
+    const {error}=await bucket.remove([name]);if(error)throw Error("No se pudo eliminar el archivo");
+    const {data,error:check}=await bucket.list("",{search:name,limit:100});if(check||data?.some(x=>x.name===name))throw Error("No se pudo verificar la eliminación del archivo");
+   }});
+  json(res,out.status,out.body);
+ }catch(e){console.error("library_delete_failed",String(e.message).slice(0,150));json(res,503,{error:"No se pudo confirmar la eliminación. Actualiza la biblioteca y reintenta si sigue visible."});}
+ finally{releaseCommercialSlot();}
+ return true;
+}
 if(url.pathname==="/viral/creative-room"){
  try{
   if(req.method==="GET")json(res,200,await readRoom(db,50));
@@ -440,7 +462,7 @@ if(req.method==="GET"&&url.pathname==="/viral/production"){try{
  const running=records.filter(j=>["queued","working","processing"].includes(j.state)).map(j=>({id:j.id,title:j.data?.title||"Producción de video",state:j.state==="queued"?"queued":"processing",step:String(j.data?.step||"En producción").slice(0,160),createdAt:j.created_at}));
  const studio=studioSnapshot();json(res,200,{productions:[...studio.filter(j=>j.state!=="ready"),...running],latestReadyId:recent[0]?.id||null,checkedAt:new Date().toISOString()});
  }catch(e){json(res,503,{error:"No se pudo consultar la producción"});}return true;}
-if(req.method==="GET"&&url.pathname==="/viral/library"){try{const rows=await db("videos?select=id,created_at,topic,status,script,metadata,media_path&order=created_at.desc&limit=100");const records=await db("jobs?select=id,state,data&order=created_at.desc&limit=100");const byId=new Map(records.map(j=>[j.id,j]));const labels=await publicationLabels(rows);json(res,200,{videos:rows.map(v=>({...v,publications:publicationState(labels,v),coverData:byId.get(v.id)?.data?.coverData,videoUrl:v.status==="ready"&&byId.get(v.id)?.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+v.id+"/video?key="+byId.get(v.id).data.downloadKey:null}))});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
+if(req.method==="GET"&&url.pathname==="/viral/library"){try{const rows=await db("videos?status=neq.deleted&select=id,created_at,topic,status,script,metadata,media_path&order=created_at.desc&limit=100");const records=await db("jobs?select=id,state,data&order=created_at.desc&limit=100");const byId=new Map(records.map(j=>[j.id,j]));const labels=await publicationLabels(rows);json(res,200,{videos:rows.map(v=>({...v,publications:publicationState(labels,v),coverData:byId.get(v.id)?.data?.coverData,videoUrl:v.status==="ready"&&byId.get(v.id)?.state==="ready"?"https://smartjob-sfv5.onrender.com/viral/jobs/"+v.id+"/video?key="+byId.get(v.id).data.downloadKey:null}))});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/autopilot"){try{const [settings,decisions,experiments]=await Promise.all([db("settings?select=*"),db("decisions?select=*&order=created_at.desc&limit=20"),db("experiments?select=*&order=created_at.desc&limit=20")]);json(res,200,{settings:settings[0],decisions,experiments,executionEnabled:false});}catch(e){json(res,503,{error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/database"){try{await db("settings?select=id&limit=1");json(res,200,{connected:true});}catch(e){json(res,503,{connected:false,error:safeErr(e)});}return true;}
 if(req.method==="GET"&&url.pathname==="/viral/facebook"){try{json(res,200,await readFacebookInsights());}catch(e){json(res,502,{error:safeErr(e)});}return true;}
