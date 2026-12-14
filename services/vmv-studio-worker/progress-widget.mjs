@@ -5,7 +5,35 @@ let app=null,hostReady=false,job=null,latest=null,url=null,closed=false;
 const steps=["Preparación","Narración y sincronización","Animación","Montaje y subtítulos","Verificación y almacenamiento"];
 const rows=steps.map(label=>{const li=document.createElement("li"),dot=document.createElement("span"),text=document.createElement("span");dot.className="dot";text.textContent=label;li.append(dot,text);$("steps").append(li);return {li,dot};});
 const resize=()=>window.openai?.notifyIntrinsicHeight?.();
+const monitorList=document.createElement("div");
+monitorList.style.cssText="display:grid;gap:10px;margin:12px 0";
+monitorList.hidden=true;
+$("steps").after(monitorList);
+function renderMonitor(s){
+ latest=s;const labels={working:"Produciendo",queued:"En cola",ready:"Terminado",failed:"Falló"};
+ $("title").textContent=s.title||"Producción en vivo";
+ $("status").textContent=(s.counts?.working||0)+" activos · "+(s.counts?.queued||0)+" en cola · "+(s.counts?.ready||0)+" terminados · "+(s.counts?.failed||0)+" fallidos";
+ $("status").dataset.state="working";
+ $("steps").hidden=true;$("bar").hidden=true;$("count").hidden=true;$("duration").hidden=true;$("player").hidden=true;$("download").hidden=true;
+ monitorList.hidden=false;monitorList.replaceChildren();
+ for(const item of Array.isArray(s.items)?s.items:[]){
+  const box=document.createElement("div"),head=document.createElement("div"),title=document.createElement("b"),label=document.createElement("span"),detail=document.createElement("div");
+  box.style.cssText="border:1px solid #8885;border-radius:10px;padding:10px";
+  head.style.cssText="display:flex;justify-content:space-between;gap:10px;align-items:start";
+  title.textContent=item.title||item.id;label.textContent=labels[item.state]||item.state;label.style.cssText="white-space:nowrap;font-size:12px;font-weight:650";
+  if(item.state==="failed")label.style.color="#d04c47";if(item.state==="ready")label.style.color="#259358";
+  head.append(title,label);box.append(head);detail.textContent=item.failure||item.step||"";detail.style.cssText="font-size:12px;opacity:.8;margin-top:5px;overflow-wrap:anywhere";box.append(detail);
+  if(Number.isInteger(item.total)&&item.total>0&&Number.isInteger(item.completed)){
+   const bar=document.createElement("progress"),count=document.createElement("small");bar.max=item.total;bar.value=item.completed;count.textContent=item.completed+" / "+item.total+(item.phase==="render"||item.state==="ready"?" segmentos":" escenas");box.append(bar,count);
+  }
+  monitorList.append(box);
+ }
+ $("retry").hidden=false;$("retry").textContent="Actualizar ahora";$("notice").textContent="Consulta automática cada 3 segundos mientras está abierto. Última lectura: "+(s.checkedAt?new Date(s.checkedAt).toLocaleTimeString():"—")+". Los errores no reinician trabajos.";
+ resize();
+}
 function render(s){
+ if(s.monitor===true){renderMonitor(s);return;}
+ monitorList.hidden=true;$("steps").hidden=false;
  latest=s;const p=progressView(s);
  $("title").textContent=s.title||"Producción de video";
  $("status").textContent=p.ready?"Video terminado":p.failed?"Producción detenida":p.step;
@@ -35,15 +63,15 @@ const poll=createPoller({call,onData:render,onError:n=>{ $("notice").textContent
 function receive(data){
  const s=data?.structuredContent??data;
  if(!UUID.test(s?.id||"")||!["queued","working","ready","failed"].includes(s.state))return;
- if(job!==s.id){job=s.id;render(s);if(!s.videoUrl&&s.state!=="failed")poll.start(job);}
+ if(job!==s.id){job=s.id;render(s);if(s.monitor===true||!s.videoUrl&&s.state!=="failed")poll.start(job);}
  else if(!latest){render(s);}
- if(hostReady&&job&&(!latest||!progressView(latest).terminal||latest.state==="ready"&&!url))poll.visibility();
+ if(hostReady&&job&&(!latest||latest.monitor===true||!progressView(latest).terminal||latest.state==="ready"&&!url))poll.visibility();
 }
 function legacy(){
  if(!window.openai?.callTool)return false;
  hostReady=true;receive(window.openai.toolOutput);poll.visibility();return true;
 }
-$("retry").onclick=()=>{if(!hostReady){void connect();return;}$("retry").hidden=true;poll.retry();};
+$("retry").onclick=()=>{if(!hostReady){void connect();return;}if(latest?.monitor!==true)$("retry").hidden=true;poll.retry();};
 $("download").onclick=async()=>{if(!url)return;try{if(window.openai?.openExternal)await window.openai.openExternal({href:url,redirectUrl:false});else if(app&&hostReady){const r=await app.openLink({url});if(r?.isError)throw Error("Link denied");}else throw Error("Host unavailable");}catch{$("notice").textContent="El cliente no permitió abrir la descarga. Puedes recuperar el MP4 desde la biblioteca privada de VMV Viral.";}};
 document.addEventListener("visibilitychange",()=>poll.visibility());
 window.addEventListener("pagehide",()=>{closed=true;poll.stop();},{once:true});
