@@ -9,13 +9,15 @@ export function progressView(s={}){
  else if(state==="failed")stage=-1;
  else if(/Almacenando|Comprobando decodificación/.test(step))stage=4;
  else if(/Montando MP4/.test(step))stage=3;
+ else if(/Animando escenas/.test(step)){stage=2;}
  else if(m){stage=2;const n=Number(m[1]),d=Number(m[2]);if(d>0&&n>=1&&n<=d){completed=n-1;total=d;}}
  else if(/Generando narración/.test(step))stage=1;
+ if(Number.isInteger(s.total)&&s.total>0&&Number.isInteger(s.completed)&&s.completed>=0&&s.completed<=s.total){completed=s.completed;total=s.total;}
  return {stage,completed,total,terminal:state==="ready"||state==="failed",ready:state==="ready",failed:state==="failed",step:step||"Consultando producción"};
 }
 export function safeVideoUrl(s){
- if(!UUID.test(s?.id||"")||typeof s.videoUrl!=="string")return null;
- try{const u=new URL(s.videoUrl);if(u.origin!=="https://smartjob-sfv5.onrender.com"||u.username||u.password||u.pathname!=="/viral/jobs/"+s.id+"/video"||!/^[0-9a-f-]{72}$/i.test(u.searchParams.get("key")||"")||u.hash)return null;return u.href;}catch{return null;}
+ const fileId=s?.videoId??s?.id;if(!UUID.test(s?.id||"")||!UUID.test(fileId||"")||typeof s.videoUrl!=="string")return null;
+ try{const u=new URL(s.videoUrl);if(u.origin!=="https://smartjob-sfv5.onrender.com"||u.username||u.password||u.pathname!=="/viral/jobs/"+fileId+"/video"||!/^[0-9a-f-]{72}$/i.test(u.searchParams.get("key")||"")||u.hash)return null;return u.href;}catch{return null;}
 }
 export function createPoller({call,onData,onError,schedule=setTimeout,cancel=clearTimeout,isVisible=()=>true}){
  let id=null,epoch=0,timer=null,busy=false,done=false,stopped=false,failures=0,rerun=false;
