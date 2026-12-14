@@ -8,7 +8,7 @@ import {validateYouTubeCommand,youtubeRelay,readYouTubeReceipt,youtubeMediaEligi
 import {readFacebookInsights} from "./facebook-insights.mjs";
 import {handleFacebookStudio} from "./facebook-studio.mjs";
 import {createMcpBridge} from "./chatgpt-mcp.mjs";
-import {narrativeStatus} from "./narrative-progress.mjs";
+import {narrativeStatus,overnightMonitor} from "./narrative-progress.mjs";
 import {createCinemaOwnerWidget} from "./cinema-owner-widget.mjs";
 import {validateDirected,fingerprintDirected,renderDirectedMedia,directedId} from "./directed-render.mjs";
 import {createDirectedCheckpoints} from "./directed-checkpoints.mjs";
@@ -252,6 +252,7 @@ const cinemaOwnerWidget=createCinemaOwnerWidget({broker:async(action,args)=>{
 function directedState(job){return {id:job.id,state:job.state,step:job.step,duration:job.duration??null,title:job.title||job.topic||null,...(job.cinemaReview?{cinemaReview:job.cinemaReview}:{})};}
 async function getDirectedVideo(id,withFile=false){
  if(!directedId(id))throw Error("Identificador de video inválido.");
+ const monitor=await overnightMonitor({db},id);if(monitor)return monitor;
  const pilot=await cinemaOwnerWidget.status(id,true);
  if(pilot)return pilot;
  const job=jobs.get(id)||await savedJob(id);
