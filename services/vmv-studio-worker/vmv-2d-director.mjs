@@ -9,7 +9,7 @@ import sharp from "sharp";
 import {frame as referenceFrame} from "./vmv-documentary-fullscreen.mjs";
 import {REVISION,sceneSchema2D,guide2D,beats2D,normalize2D,validate2D,render2D,compile2D} from "./vmv-2d-scene.mjs";
 // Owner-requested single-video priority: fresh revision of the water documentary.
-export const PILOT_2D=Object.freeze(["c1-25"]);
+export const PILOT_2D=Object.freeze(["c1-26"]);
 const singleSchema=JSON.parse(JSON.stringify(sceneSchema2D));
 singleSchema.properties.layers.minItems=5;singleSchema.properties.layers.maxItems=14;
 singleSchema.properties.layers.items.properties.kind.enum=["vector"];
@@ -35,8 +35,8 @@ async function sheet(frames){
  return {type:"input_image",image_url:"data:image/jpeg;base64,"+jpg.toString("base64"),detail:"high"};
 }
 async function preview(dir,s,previous){
- const frames=[];for(const t of [.1,.5,.9])frames.push(await raster(dir,render2D(s,t)));
- if(Math.max(difference(frames[0],frames[1]),difference(frames[1],frames[2]))<1.2)throw Error("Shot is almost static");
+ const frames=[];for(const t of [.04,.25,.5,.75,.96])frames.push(await raster(dir,render2D(s,t)));
+ if(Math.max(...frames.slice(1).map((f,i)=>difference(frames[i],f)))<1.2)throw Error("Shot is almost static");
  if(previous){const p=await raster(dir,render2D(previous,.5));if(difference(p,frames[1])<2.5)throw Error("Adjacent shot repeats essentially the same composition");}
  return sheet(frames);
 }
@@ -103,13 +103,13 @@ export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,relea
    if(shouldStop())throw Error("2D stopped at checkpoint; no automatic paid retry");
    const previous=plan.scenes.at(-1);let feedback="",accepted=null,review=null,priorRaw=null;
    for(let attempt=0;attempt<2;attempt++){
-    const prompt=guide2D+"\nIMPORTANT: This is ONE continuous 6–10 second animated opening shot for a DIFFERENT video. All layers must be vector with nonempty parts and hands [], no stock props, no reuse of prior documentary geometry. New art direction: warm terracotta, deep forest green, golden light, dark plum outlines, a contemporary bathroom in SIDE VIEW with a clearly recognizable ceramic toilet, exposed S-trap cutaway, floor tiles and a cabinet. Create a visible sequence: waste falls with gravity inside the bowl, water carries it through the S-shaped trap, then follow the waste through a pipe toward the energy conversion concept. Use an original, purposeful pan/zoom and independent motion of water and waste; no graphic bodily details, no human waste outside plumbing, no text. Build visually coherent layered artwork, with meaningful overlap and shadows, not simplistic symbols. Use the reference only for craftsmanship.\nReference image: three actual frames from approved hair documentary. Use this style, NOT the same subject unless relevant. Make fresh geometry and choreography for this script. Use 6–10 carefully drawn layers, usually 2–5 vector parts each and 2–3 keyframes, adding more only for meaningful visible detail or action. Keep IDs short. Do not repeat geometry or redundant keyframes; use reusable props when relevant. Keep all required fields and complete the JSON object.\nTitle: "+row.title+"\nNarration beat "+(i+1)+"/"+beats.length+": "+beats[i]+"\nPrevious: "+desc(previous)+"\nNext beat (context only; do not depict early): "+(beats[i+1]||"end")+"\n"+(feedback?"Fix these concrete issues: "+feedback+"\nPrevious design (repair it, not a random new scene): "+JSON.stringify(priorRaw).slice(0,18000):"");
+    const prompt=guide2D.split("Use wide shots")[0]+"\\nOVERRIDES: Use fresh warm terracotta, cream, forest green and amber artwork, not prior water documentary geometry, not stock props. Every layer kind is vector with at least one nonempty path; hands []. One 7–10 second opening shot, but a genuinely continuous two-zone animated world, like a camera following a cutaway through a wall. The WHOLE narrated question asks whether human waste can generate electricity. The previous attempt failed because it depicted only a toilet and pipes without electricity. Mandatory cause and effect: (1) a recognizable side-view toilet in a tiled bathroom and a small brown residue moving down a curved drain, (2) a closed industrial digester where the residue enters and gas bubbles rise, (3) a separate narrow GAS pipe from the top of the digester to an enclosed generator, with moving flywheel and a visible electrical cable to a lamp that turns from dark to golden at the end. The waste itself does NOT enter the electrical generator. All three must be visibly recognizable, physically connected and sufficiently large at the relevant camera time. Use a horizontal world around x=0..1100, y=0..960; camera starts centered around (220,440), travels toward (820,440) at z about 1 by t=.72, then holds to reveal generator and lamp. Layout bathroom on left, digester in middle, generator and lamp on right, connect drain then gas tube then electrical cable. Render distinct objects with multiple drawn parts and shadows, color contrast and depth. Animate independent waste slug, rising gas bubbles, rotating generator flywheel and lamp glow appearing at the end. Use 10–14 vector layers, typically 3–10 paths per layer; all layers require at least one path and 2–6 keys, exactly t=0 and 1 endpoints. Use purposeful camera, no large empty areas. No text, labels, arrows as substitutes, logos, or reused art. Follow can be empty; explicitly keyframe camera centers. Reference image is for craft only, not composition.\\nTitle: "+row.title+"\\nExact narration: "+beats[i]+"\\n"+(feedback?"Repair the actual issues: "+feedback+"\\nPrior design: "+JSON.stringify(priorRaw).slice(0,18000):"");
     const proposed=await request(i,attempt?"repair":"design",[{type:"input_text",text:prompt},ref],singleSchema);priorRaw=proposed;
     let raw,visual;try{raw=normalize2D(proposed);visual=await preview(dir,raw,previous);}catch(e){feedback=String(e.message).slice(0,1000);continue;}
-    review=normalizeAudit(await request(i,attempt?"reaudit":"audit",[{type:"input_text",text:auditPrompt+"\nExact beat: "+beats[i]+"\nPrevious: "+desc(previous)},visual,ref]));
-    if(review.pass){accepted=raw;break;}feedback=JSON.stringify(review).slice(0,1500);
+    review=normalizeAudit(await request(i,attempt?"reaudit":"audit",[{type:"input_text",text:auditPrompt+"\nFive frames show a continuous opening shot. Specifically verify visible toilet/drain, residue reaching a closed digester, gas reaching generator and lamp lighting; judge across the complete sequence, not all objects in every frame. A pipe alone is not sufficient.\nExact beat: "+beats[i]+"\nPrevious: "+desc(previous)},visual,ref]));
+    audit.lastReview=review;await save({autonomous_audit:audit,progress:progress(i,attempt?"reaudit-received":"audit-received")});if(review.pass){accepted=raw;break;}feedback=JSON.stringify(review).slice(0,1500);
    }
-   if(!accepted)throw Error("2D shot "+(i+1)+" rejected: "+(review?.summary||feedback).slice(0,140));
+   if(!accepted)throw Error("2D shot "+(i+1)+" rejected: "+(feedback||review?.summary||"Unknown issue").slice(0,170));
    plan.scenes.push(accepted);audit.sceneAudits.push(review);await save({autonomous_plan:plan,autonomous_audit:audit,progress:progress(i,"accepted")});
    console.log("documentary_2d_scene_accepted",row.id,i+1,beats.length,review.score);
   }
