@@ -6,8 +6,8 @@ import {sceneSchema,normalizeSceneV4,guide} from "./vmv-cinema-adapter-v2.mjs";
 import {visualAudit} from "./vmv-camera-director-v2.mjs";
 export const PILOT_IDS_V4=Object.freeze(["c1-12","c1-13","c1-14"]);
 const MODEL="gpt-5.4-mini-2026-03-17",MAXOUT=3500,RESERVE=30000;
-const schema={...sceneSchema,properties:{...sceneSchema.properties,objects:{...sceneSchema.properties.objects,maxItems:14}}};
-const rubric="A cinematic scene must have a recognizable physical action, credible spatial relationships, purposeful camera movement and readable subject scale. No diagrams made of unrelated floating icons. No oversized figures that hide the setting, no tiny isolated subjects, no meaningless empty blocks. Prefer layered spatial compositions, foreground and environment, physically connected hands, water actually contained in pipes, and distinctive shots that advance the narration. Intentional wide or detail shots are allowed when they convey the beat. Judge ONLY this beat, not future narration. Check the preceding shot description for repeated framing. Keep the exact narration and the consistent 2D art style.";
+const schema={...sceneSchema,properties:{...sceneSchema.properties,objects:{...sceneSchema.properties.objects,maxItems:14},spatialRig:{type:"string",enum:["none","plumbing","linked_people","energy"]},spatialMove:{type:"string",enum:["travel","orbit","reveal"]}},required:[...sceneSchema.required,"spatialRig","spatialMove"]};
+const rubric="A cinematic scene must have a recognizable physical action, credible spatial relationships, purposeful camera movement and readable subject scale. No diagrams made of unrelated floating icons. No oversized figures that hide the setting, no tiny isolated subjects, no meaningless empty blocks. Prefer layered spatial compositions, foreground and environment, physically connected hands, water actually contained in pipes, and distinctive shots that advance the narration. Intentional wide or detail shots are allowed when they convey the beat. Judge ONLY this beat, not future narration. Check the preceding shot description for repeated framing. Keep the exact narration and the consistent visual style, including deliberate low-poly 3D when appropriate.";
 export function sceneBeats(script){
  const w=chunks(script),count=Math.min(w.length,12,Math.max(6,Math.ceil(w.length/1.55)));
  if(count<6||w.length>count*3)throw Error("V4 pilot scene count exceeds budget");
@@ -39,9 +39,9 @@ async function request(sb,id,index,stage,content,structured=null){
  }
  return result;
 }
-function context(prev){return prev?JSON.stringify({environment:prev.environment,camera:prev.camera,subjects:prev.objects.filter(o=>!["rect","ellipse","line"].includes(o.type)).slice(0,5).map(o=>({type:o.type,x:o.x,y:o.y,w:o.w}))}):"Opening shot";}
+function context(prev){return prev?JSON.stringify({environment:prev.environment,spatialRig:prev.spatialRig||"none",spatialMove:prev.spatialMove||"none",camera:prev.camera,subjects:prev.objects.filter(o=>!["rect","ellipse","line"].includes(o.type)).slice(0,5).map(o=>({type:o.type,x:o.x,y:o.y,w:o.w}))}):"Opening shot";}
 function prompt(row,beat,index,total,prev,feedback){
- return rubric+"\n"+guide+"\nIMPORTANT V4: return only ONE scene (not named scenes), 6–14 objects. Main focus index is zero-based. World coordinates x270 y440 near center. Actual asset scale differs: a human_chain at w100 spans ~690 units, handshake ~270 units, person ~40 units wide and ~100 high; ordinary icons ~100 wide. Use coherent scale and grounded floor positions; don't place enormous bodies on top of tiny people. Keep major objects in the central 70% of the frame; avoid hiding important objects behind foreground blocks. Start and end camera points must have a visual purpose. At least one action should visibly evolve, either intrinsic animated asset or meaningful dx/dy/turn. Avoid arbitrary pulsing.\nTitle: "+row.title+"\nShot "+(index+1)+" of "+total+"\nExact current narration: "+beat.text+"\nPrevious approved composition: "+context(prev)+"\n"+(feedback?"REPAIR only these defects, and preserve what worked:\n"+feedback.slice(0,3400):"Choose a distinctive composition appropriate to this moment.");
+ return rubric+"\n"+guide+"\nIMPORTANT V5: Choose spatialRig=plumbing when narration specifically requires a toilet connected to a pipe (include toilet and pipe/pipe_cutaway objects), linked_people only for a human chain (include human_chain), energy only for a digester/generator (include digester or power_station). These rigs are complete 3D stages with physical joints and animated action; objects describe the matching beat and are not layered over the rig. Otherwise choose none. Choose spatialMove travel to follow the action, orbit for a new angle, reveal for an expanding view; do not repeat the same rig and movement for consecutive beats. Keep exact narration. Return only ONE scene (not named scenes), 6–14 objects. Main focus index is zero-based. World coordinates x270 y440 near center. Actual asset scale differs: a human_chain at w100 spans ~690 units, handshake ~270 units, person ~40 units wide and ~100 high; ordinary icons ~100 wide. Use coherent scale and grounded floor positions; don't place enormous bodies on top of tiny people. Keep major objects in the central 70% of the frame; avoid hiding important objects behind foreground blocks. Start and end camera points must have a visual purpose. At least one action should visibly evolve, either intrinsic animated asset or meaningful dx/dy/turn. Avoid arbitrary pulsing.\nTitle: "+row.title+"\nShot "+(index+1)+" of "+total+"\nExact current narration: "+beat.text+"\nPrevious approved composition: "+context(prev)+"\n"+(feedback?"REPAIR only these defects, and preserve what worked:\n"+feedback.slice(0,3400):"Choose a distinctive composition appropriate to this moment.");
 }
 async function sheet(scene){
  const frame=(_,t)=>renderScene(scene,t);await visualAudit(frame,["preview"],sharp);
@@ -61,10 +61,12 @@ export async function oneScene(sb,row,index,beat,total,prev,progress,{requestFn=
  const old=await sceneStore(sb).select("status,scene,audit,narration").match({job_id:row.id,scene_index:index}).maybeSingle();
  if(old.error)throw Error("Scene checkpoint read failed");
  if(old.data){if(old.data.narration!==beat.text)throw Error("Narration checkpoint mismatch");if(old.data.status==="accepted"){validateScene(old.data.scene);return {scene:old.data.scene,audit:old.data.audit};}throw Error("Scene "+(index+1)+" previously rejected; requires new authorized revision");}
- let feedback="",last=null,review=null;
+ let feedback="",last=null,review=null,priorRaw=null;
  for(let attempt=0;attempt<2;attempt++){
   const phase=attempt?"repair":"design";await progress(index,phase);
-  const raw=await requestFn(sb,row.id,index,phase,[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)}],schema);
+  const inputs=[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)+(attempt&&priorRaw?"\nPrevious design, including the geometry and rig choice, to revise: "+JSON.stringify(priorRaw).slice(0,1800):"")}];
+  if(attempt&&last){try{inputs.push(await sheet(last));}catch{}}
+  const raw=await requestFn(sb,row.id,index,phase,inputs,schema);priorRaw=raw;
   try{
    last=normalizeSceneV4(raw,beat);
    await progress(index,attempt?"reaudit":"audit");
