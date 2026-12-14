@@ -40,18 +40,54 @@ async function put(cid,name,bytes){
  if(!validId(r.id,"cfile_")||r.container_id!==cid||typeof r.path!=="string"||!/^\/mnt\/data\/[a-zA-Z0-9._-]+$/.test(r.path))throw Error("Invalid sandbox upload");
  return r.path;
 }
-async function getFile(cid,name,maxBytes,response){
- const files=await japi("/containers/"+cid+"/files?limit=100&order=desc");
- let f=(files.data||[]).find(x=>(x.path==="/mnt/data/"+name||x.path===name)&&x.container_id===cid);
- if(!f){
-  const a=(response?.output||[]).flatMap(o=>o.content||[]).flatMap(c=>c.annotations||[]).find(x=>x.type==="container_file_citation"&&x.container_id===cid&&(x.filename===name||x.filename==="/mnt/data/"+name));
-  if(a&&validId(a.file_id,"cfile_"))f=await japi("/containers/"+cid+"/files/"+a.file_id);
+// Generated-file metadata can lag behind completed tool execution. Resolve only the
+// exact expected artifact, within the explicitly created private container.
+function artifactName(p){return typeof p==="string"&&/^(?:\/mnt\/data\/|mnt\/data\/)?[a-zA-Z0-9._-]+$/.test(p)?p.split("/").at(-1):null;}
+function artifactCandidates(files,cid,name,response){
+ const ids=new Set();
+ for(const x of files?.data||[]){
+  if(artifactName(x.path)===name&&(!x.container_id||x.container_id===cid)&&validId(x.id,"cfile_"))ids.add(x.id);
  }
- if(!f||!validId(f.id,"cfile_")||f.container_id!==cid||!Number.isSafeInteger(f.bytes)||f.bytes<100||f.bytes>maxBytes)throw Error("Sandbox did not export "+name+"; listed: "+(files.data||[]).map(x=>String(x.path||"").split("/").pop()).slice(0,25).join(", ").slice(0,350)+"; tool message: "+message(response||{}).slice(0,350));
- const r=await api("/containers/"+cid+"/files/"+f.id+"/content",{timeout:120000});
- const len=Number(r.headers.get("content-length")||f.bytes);
- if(!Number.isFinite(len)||len>maxBytes)throw Error("Oversized artifact");
- const b=Buffer.from(await r.arrayBuffer());if(b.length!==f.bytes||b.length>maxBytes)throw Error("Artifact size mismatch");return b;
+ for(const a of (response?.output||[]).flatMap(o=>o.content||[]).flatMap(c=>c.annotations||[])){
+  if(a.type==="container_file_citation"&&a.container_id===cid&&artifactName(a.filename)===name&&validId(a.file_id,"cfile_"))ids.add(a.file_id);
+ }
+ return [...ids];
+}
+async function boundedBytes(r,maxBytes){
+ const header=r.headers.get("content-length");
+ if(header!==null&&(!/^\d+$/.test(header)||Number(header)>maxBytes))throw Error("Oversized artifact header");
+ if(!r.body)throw Error("Missing artifact body");
+ const reader=r.body.getReader(),chunks=[];let count=0;
+ try{for(;;){const {done,value}=await reader.read();if(done)break;count+=value.byteLength;if(count>maxBytes)throw Error("Oversized artifact stream");chunks.push(Buffer.from(value));}}
+ finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ if(count<100||header!==null&&count!==Number(header))throw Error("Incomplete artifact download");
+ return Buffer.concat(chunks,count);
+}
+async function getFile(cid,name,maxBytes,response){
+ if(!validId(cid,"cntr_")||artifactName(name)!==name||!Number.isSafeInteger(maxBytes)||maxBytes<100)throw Error("Invalid artifact request");
+ let diagnostic="not listed";
+ for(let attempt=0;attempt<3;attempt++){
+  try{
+   const files=await japi("/containers/"+cid+"/files?limit=100&order=desc");
+   const ids=artifactCandidates(files,cid,name,response);
+   const listed=(files.data||[]).filter(x=>artifactName(x.path)===name);
+   diagnostic=JSON.stringify(listed.map(x=>({path:x.path,bytes:x.bytes,bytesType:typeof x.bytes,idValid:validId(x.id,"cfile_"),containerMatches:x.container_id===cid}))).slice(0,500);
+   if(ids.length!==1)throw Error("Expected one artifact id; found "+ids.length);
+   const id=ids[0],metadata=await japi("/containers/"+cid+"/files/"+id);
+   if(metadata.id!==id||metadata.container_id&&metadata.container_id!==cid||artifactName(metadata.path)!==name)throw Error("Artifact identity mismatch");
+   const declared=Number(metadata.bytes);
+   if(Number.isFinite(declared)&&declared>maxBytes)throw Error("Oversized artifact metadata");
+   const r=await api("/containers/"+cid+"/files/"+id+"/content",{timeout:120000});
+   const b=await boundedBytes(r,maxBytes);
+   // Some freshly generated files have zero/absent byte metadata. Validate
+   // positive authoritative sizes when available, and verify MP4/JPEG signature.
+   if(Number.isSafeInteger(declared)&&declared>0&&b.length!==declared)throw Error("Artifact metadata length mismatch");
+   if(name.endsWith(".mp4")&&b.subarray(4,8).toString("ascii")!=="ftyp")throw Error("Invalid MP4 signature");
+   if(name.endsWith(".jpg")&&(b[0]!==255||b[1]!==216||b.at(-2)!==255||b.at(-1)!==217))throw Error("Invalid JPEG signature");
+   return b;
+  }catch(e){diagnostic=(String(e.message)+"; "+diagnostic).slice(0,500);if(attempt<2)await new Promise(r=>setTimeout(r,2000*(attempt+1)));}
+ }
+ throw Error("Sandbox artifact export failed for "+name+": "+diagnostic);
 }
 const stamp=t=>{const n=Math.round(t*100);return Math.floor(n/360000)+":"+String(Math.floor(n/6000)%60).padStart(2,"0")+":"+String(Math.floor(n/100)%60).padStart(2,"0")+"."+String(n%100).padStart(2,"0")};
 const ASS="[Script Info]\nScriptType: v4.00+\nPlayResX: 720\nPlayResY: 1280\nWrapStyle: 0\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Caption,DejaVu Sans,38,&H00FFFFFF,&H00FFFFFF,&H00473D26,&H00000000,-1,0,0,0,100,100,0,0,1,3,0,2,50,50,125,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
@@ -155,6 +191,8 @@ export async function runCodePilot(sb,options){
   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script))throw Error("Prior experiment not confirmed");
   const old=p.data.autonomous_audit,prior=old?.ledger;
   if(!prior||prior.model!==MODEL||!Array.isArray(prior.calls)||!prior.calls.length||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd>.03)throw Error("Prior accounting or cleanup unavailable");
+  const priorSessions=(x)=>{if(!x)return 0;const own=Number(x.sessionPriceUpperUsd);if(x.deleted!==true||!Number.isFinite(own)||own<0||own>.03)throw Error("Prior sandbox cleanup not confirmed");return Math.round(own*100)+ (x.history||[]).reduce((a,b)=>a+priorSessions(b),0);};
+  if(priorSessions(prior.container)>9)throw Error("No remaining sandbox session allowance");
   if(!Array.isArray(old.sceneSources)||old.sceneSources.length!==19||!Array.isArray(old.programs)||old.programs.length!==19)throw Error("Missing saved scene sources");
   for(let i=0;i<old.sceneSources.length;i++){const s=old.sceneSources[i],meta=old.programs.find(x=>x.scene===i+1);if(typeof s!=="string"||!meta||hash(s)!==meta.sha256)throw Error("Scene source integrity "+(i+1));}
   for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0)throw Error("Invalid prior reservation");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||p.data.id});}
