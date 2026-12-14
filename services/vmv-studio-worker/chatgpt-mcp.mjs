@@ -1,4 +1,5 @@
 // Private, single-owner VMV Viral MCP bridge. Production requires separate owner consent; no Facebook publishing tools.
+import {createMuseBridge} from "./muse-gallery-mcp.mjs";
 import {randomBytes,randomUUID,createHmac,createHash,timingSafeEqual} from "node:crypto";
 import {mkdtemp,rm,stat,readFile} from "node:fs/promises";
 import {createWriteStream} from "node:fs";
@@ -200,7 +201,9 @@ async function invoke(name,a,ctx,session){
  return result({error:"Herramienta no encontrada"},true);
 }
 export function createMcpBridge(ctx){
+ const muse=createMuseBridge(ctx,verifyOwner);
  return async function handleMcp(req,res){
+  if(await muse(req,res))return true;
   const u=new URL(req.url,"http://localhost"),p=u.pathname;
   if(!["/mcp","/oauth/register","/oauth/authorize","/oauth/token","/.well-known/oauth-authorization-server","/.well-known/oauth-protected-resource","/.well-known/oauth-protected-resource/mcp"].includes(p))return false;
   try{
