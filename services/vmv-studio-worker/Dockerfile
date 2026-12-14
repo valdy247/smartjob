@@ -37,5 +37,6 @@ RUN node --check vmv-documentary-voice-revision.mjs && node vmv-documentary-voic
 RUN node --check vmv-documentary-final.mjs && node vmv-documentary-final.mjs --self-test
 RUN node --check vmv-nails-fullscreen.mjs && node --check vmv-nails-final.mjs && node vmv-nails-final.mjs --self-test
 RUN node --check vmv-saliva-fullscreen.mjs && node --check vmv-saliva-final.mjs && node vmv-saliva-final.mjs --self-test
+RUN node --check vmv-saliva-cinema.mjs && node --check vmv-saliva-cinema-final.mjs && node vmv-saliva-cinema-final.mjs --self-test
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
