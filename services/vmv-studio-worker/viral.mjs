@@ -5,6 +5,7 @@ import {validateYouTubeCommand,youtubeRelay,readYouTubeReceipt,youtubeMediaEligi
 import {readFacebookInsights} from "./facebook-insights.mjs";
 import {handleFacebookStudio} from "./facebook-studio.mjs";
 import {createMcpBridge} from "./chatgpt-mcp.mjs";
+import {narrativeStatus} from "./narrative-progress.mjs";
 import {createCinemaOwnerWidget} from "./cinema-owner-widget.mjs";
 import {validateDirected,fingerprintDirected,renderDirectedMedia,directedId} from "./directed-render.mjs";
 import {createDirectedCheckpoints} from "./directed-checkpoints.mjs";
@@ -240,7 +241,7 @@ async function getDirectedVideo(id,withFile=false){
  const pilot=await cinemaOwnerWidget.status(id,true);
  if(pilot)return pilot;
  const job=jobs.get(id)||await savedJob(id);
- if(!job?.directed)throw Error("Video dirigido no encontrado.");
+ if(!job?.directed){const narrative=await narrativeStatus({db,savedJob,root:DIRECTED_ROOT},id,withFile);if(narrative)return narrative;throw Error("Video dirigido no encontrado.");}
  const state=directedState(job);
  if(withFile&&job.state==="ready"){
   if(typeof job.downloadKey!=="string")throw Error("Archivo no disponible.");
