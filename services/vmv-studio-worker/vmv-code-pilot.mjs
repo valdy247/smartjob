@@ -9,6 +9,7 @@ import sharp from "sharp";
 import {beats2D} from "./vmv-2d-scene.mjs";
 import {frame as approvedFrame} from "./vmv-overnight-c1-23.mjs";
 import {MODEL,CONTAINER_HOLD,ledgerSummary,reserveCall,settleCall} from "./vmv-openai-budget.mjs";
+import {backgroundResponse} from "./vmv-background-response.mjs";
 const PREFIX="vmvcode:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
 const norm=s=>s.trim().replace(/\s+/g," "),hash=b=>createHash("sha256").update(b).digest("hex");
 const run=async(cmd,args,timeout=180000)=>(await exec(cmd,args,{timeout,killSignal:"SIGKILL",maxBuffer:2*1024*1024})).stdout;
@@ -20,7 +21,8 @@ const message=d=>(d.output||[]).flatMap(o=>o.type==="message"?o.content||[]:[]).
 const unFence=s=>s.replace(/^\x60\x60\x60(?:python|py|json)?\s*\n/i,"").replace(/\n\x60\x60\x60\s*$/,"").trim();
 function config(row){
  const c=JSON.parse(row.source_note.slice(PREFIX.length));
- if(!c||c.version!==1||c.mode!=="full"||c.model!==MODEL||c.budgetUsd!==2||c.voice!=="piper-preview"||c.authorized!==true||Object.keys(c).some(k=>!["version","mode","model","budgetUsd","voice","authorized"].includes(k)))throw Error("Invalid paid pilot authorization");
+ if(!c||c.version!==1||c.mode!=="full"||c.model!==MODEL||c.budgetUsd!==2||c.voice!=="piper-preview"||c.authorized!==true||Object.keys(c).some(k=>!["version","mode","model","budgetUsd","voice","authorized","priorJobId"].includes(k)))throw Error("Invalid paid pilot authorization");
+ if(c.priorJobId!==undefined&&(typeof c.priorJobId!=="string"||!/^c1-[0-9]{2}$/.test(c.priorJobId)))throw Error("Invalid prior experiment");
  return c;
 }
 async function api(route,{method="GET",body,form,timeout=45000}={}){
@@ -108,8 +110,12 @@ export async function runCodePilot(sb,{tryCommercialSlot,releaseCommercialSlot,s
   const rec={label,...hold,countedInputTokens:count.input_tokens,status:"reserved",at:new Date().toISOString(),tool};
   ledger.calls.push(rec);await save();
   // No retry if submission is ambiguous. Reservations survive worker loss.
-  const r=await api("/responses",{method:"POST",body:{...common,service_tier:"default",store:false,reasoning:{effort},max_output_tokens:maxOutput,...(tool?{max_tool_calls:1,tool_choice:"required"}:{})},timeout:tool?420000:300000});
-  rec.requestId=r.headers.get("x-request-id")||null;const data=await r.json();
+  const data=await backgroundResponse({
+   submit:async()=>{const r=await api("/responses",{method:"POST",body:{...common,service_tier:"default",background:true,store:true,reasoning:{effort},max_output_tokens:maxOutput,...(tool?{max_tool_calls:1,tool_choice:"required"}:{})},timeout:60000});return {data:await r.json(),requestId:r.headers.get("x-request-id")}},
+   retrieve:id=>japi("/responses/"+id,{timeout:45000}),
+   cancel:id=>japi("/responses/"+id+"/cancel",{method:"POST",timeout:45000}),
+   checkpoint:()=>save(),record:rec,deadlineMs:cid?Math.max(30000,Math.min(12*60000,15*60000-(Date.now()-started))):30*60000,shouldStop
+  });
   rec.responseId=data.id||null;rec.usage=data.usage||null;rec.toolUsage=data.tool_usage||null;
   try{settleCall(rec,data)}catch(e){rec.accountingError=String(e.message);await save();throw e}
   await save();
@@ -141,13 +147,16 @@ export async function runCodePilot(sb,{tryCommercialSlot,releaseCommercialSlot,s
  try{
   const claim=await table().update({state:"working",attempts:(row.attempts||0)+1,failure:null,autonomous_audit:audit,progress:progress(),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","pending").eq("source_note",row.source_note).select("id");
   if(claim.error)throw Error("Code pilot claim failed");if(claim.data?.length!==1)return false;claimed=true;
-  audit.config=config(row);if(!process.env.OPENAI_API_KEY)throw Error("OpenAI key unavailable");
+  audit.config=config(row);
+  if(audit.config.priorJobId){const p=await table().select("id,state,script,autonomous_audit").eq("id",audit.config.priorJobId).single();if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script))throw Error("Prior experiment not confirmed");const prior=p.data.autonomous_audit?.ledger;if(!prior||prior.model!==MODEL||!Array.isArray(prior.calls)||prior.calls.length===0||prior.container?.state!=="not-created")throw Error("Prior accounting unavailable");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0)throw Error("Invalid prior reservation");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:p.data.id});}await save();}
+  if(!process.env.OPENAI_API_KEY)throw Error("OpenAI key unavailable");
   dir=await mkdtemp(path.join(tmpdir(),"vmv-code-pilot-"));stage="voice";
   timeline=await piper(dir,row.script,async(i,n)=>{done=i;total=n;await save()});
   done=0;total=timeline.shots.length;stage="design";
   ledger.container={reserved:true,reserveUsd:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created"};await save();
   const ref=await reference(),prompt=design(timeline);
   let source=codeResult(await request("original-python-program",[txt(prompt),img(ref)],36000));
+  audit.programSource=source;
   audit.programs.push({version:1,sha256:hash(source),bytes:Buffer.byteLength(source)});stage="sandbox-create";await save();
   const c=await japi("/containers",{method:"POST",body:{name:"vmv-private-"+row.id,memory_limit:"1g",network_policy:{type:"disabled"},expires_after:{anchor:"last_active_at",minutes:20}},timeout:60000});
   if(validId(c.id,"cntr_")){cid=c.id;started=Date.now();ledger.container.id=cid;ledger.container.state="created";ledger.container.createdAt=new Date(started).toISOString();await save()}
@@ -159,7 +168,7 @@ export async function runCodePilot(sb,{tryCommercialSlot,releaseCommercialSlot,s
   if(!review.pass){
    stage="repair";await save();
    source=codeResult(await request("corrected-python-program",[txt(prompt+"\nThe first program failed the independent actual-frame review. Rewrite the complete Python module to fix concrete issues without omitting scenes. Audit: "+JSON.stringify(review)+"\nPrevious code:\n"+source),img(ref),...sheets.map(img)],28000));
-   version=2;audit.programs.push({version,sha256:hash(source),bytes:Buffer.byteLength(source)});
+   version=2;audit.programSource=source;audit.programs.push({version,sha256:hash(source),bytes:Buffer.byteLength(source)});
    program=await put(cid,"vmv-design-v2.py",source);sheets=await preview(version,runner,program,manifest);review=await assess(version,sheets,ref);
   }
   stage="render";done=0;await save();
@@ -178,7 +187,7 @@ export async function runCodePilot(sb,{tryCommercialSlot,releaseCommercialSlot,s
   const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("MP4 upload failed");
   const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Narrative Lab",duration:fd,width:720,height:1280,fps:FPS,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:timeline.exact,shotCount:total,directorMode:"code-sandbox-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:false,tags:[]},p_download_key:randomUUID()+randomUUID()});
   if(reg.error)throw Error("MP4 registration failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);
-  stage="ready";audit.pass=review.pass;await save({state:"review",video_id:reg.data.id,failure:null,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:"piper-preview",narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,openAiCost:cost()}});
+  stage="ready";delete audit.programSource;audit.pass=review.pass;await save({state:"review",video_id:reg.data.id,failure:null,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:"piper-preview",narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,openAiCost:cost()}});
   console.log("vmv_code_pilot_ready",row.id,reg.data.id,JSON.stringify(cost()));return true;
  }catch(e){
   audit.error=String(e.message).slice(0,500);await close();
