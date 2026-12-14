@@ -17,17 +17,22 @@ function checkObject(o){
  if(o.type==="path"){if(typeof o.d!=="string"||o.d.length>900||!/^[MmLlHhVvCcSsQqTtAaZz0-9.,\s+-]+$/.test(o.d)||!/^M/i.test(o.d))fail("path");if((o.d.match(/[+-]?(?:\d+\.?\d*|\.\d+)/g)||[]).some(v=>Math.abs(Number(v))>3000))fail("path extent")}
  return o;
 }
-export function validatePlan(plan,script){
- let words=chunks(script),ss=plan?.scenes;if(!Array.isArray(ss)||ss.length<6||ss.length>24)fail("scene count");
- let next=0;for(const s of ss){
- if(!s||s.from!==next||!Number.isInteger(s.to)||s.to<=next||s.to>words.length||s.to-next>3)fail("narration coverage");next=s.to;
+export function validateScene(s){
+ if(!s||typeof s!=="object")fail("scene");
  if(s.environment!==undefined&&!ENVIRONMENTS.includes(s.environment))fail("environment");
  if(!color(s.bg)||!(s.ground==null||color(s.ground))||(s.groundY!==undefined&&!number(s.groundY,-1000,2400)))fail("background");
  if(!Array.isArray(s.camera)||s.camera.length<3||s.camera.length>6||s.camera.some(p=>!Array.isArray(p)||p.length!==3||!number(p[0],-1500,2100)||!number(p[1],-1500,2100)||!number(p[2],.45,3.5)))fail("camera");
  if(!Array.isArray(s.objects)||s.objects.length<4||s.objects.length>48)fail("objects");
  s.objects.forEach(checkObject);
  if(s.objects.reduce((a,o)=>a+(o.repeat??1),0)>160)fail("object count");
- if(!s.objects.some(o=>Math.abs(o.dx??0)+Math.abs(o.dy??0)+Math.abs(o.turn??0)+Math.abs(o.pulse??0)>0))fail("no animated object");
+ if(!s.objects.some(o=>Math.abs(o.dx??0)+Math.abs(o.dy??0)+Math.abs(o.turn??0)+Math.abs(o.pulse??0)>0||["person","earth","pump","bacterium","clock","human_chain","human_signal","pipe_cutaway","water_tank","digester","water_filter","power_station","tap","planet_chain"].includes(o.type)))fail("no animated object");
+ return s;
+}
+export function validatePlan(plan,script){
+ let words=chunks(script),ss=plan?.scenes;if(!Array.isArray(ss)||ss.length<6||ss.length>24)fail("scene count");
+ let next=0;for(const s of ss){
+ if(!s||s.from!==next||!Number.isInteger(s.to)||s.to<=next||s.to>words.length||s.to-next>3)fail("narration coverage");next=s.to;
+ validateScene(s);
  }
  if(next!==words.length)fail("missing narration");return plan;
 }
@@ -71,10 +76,11 @@ function object(o,t,cam){let a=o.start??0,b=o.end??1;if(t<a||t>b)return "";let q
  else if(o.type==="path")s=path(o.d,o.fill,stroke,2);
  else {s=HERO_ASSETS.includes(o.type)?hero(o.type,t,o.fill):icon(o.type,t,o.fill);k*=w/100;}
  return many(o.repeat??1,i=>group(x+i*(o.gapX??0),y+i*(o.gapY??0),k,s,angle))}
+export function renderScene(s,t){const q=smooth(t),route=curve(s.camera.map(p=>p.slice(0,2)),100),pos=samplePath(route,q).point,f=q*(s.camera.length-1),i=Math.min(s.camera.length-2,Math.floor(f)),z=zoom(s.camera[i][2],s.camera[i+1][2],f-i);let b=s.environment?"":paper(s.bg);if(!s.environment&&s.ground)b+=rect(-3000,s.groundY??700,7000,7000,s.ground);for(const o of s.objects)b+=object(o,t,pos);return svg((s.environment?environment(s.environment,s.bg,pos,t):"")+camera(b,pos[0],pos[1],z,[270,440]))}
 export function compileCinema(plan,script){
  validatePlan(plan,script);let words=chunks(script),shots=[],map=new Map();
  for(let i=0;i<plan.scenes.length;i++){let s=plan.scenes[i],key="scene"+i;map.set(key,s);for(let j=s.from;j<s.to;j++)shots.push([key,words[j]])}
- return {plan:()=>shots,frame:(key,t)=>{const s=map.get(key);if(!s)fail("scene key");const q=smooth(t),route=curve(s.camera.map(p=>p.slice(0,2)),100),pos=samplePath(route,q).point,f=q*(s.camera.length-1),i=Math.min(s.camera.length-2,Math.floor(f)),z=zoom(s.camera[i][2],s.camera[i+1][2],f-i);let b=s.environment?"":paper(s.bg);if(!s.environment&&s.ground)b+=rect(-3000,s.groundY??700,7000,7000,s.ground);for(const o of s.objects)b+=object(o,t,pos);return svg((s.environment?environment(s.environment,s.bg,pos,t):"")+camera(b,pos[0],pos[1],z,[270,440]))}};
+ return {plan:()=>shots,frame:(key,t)=>{const s=map.get(key);if(!s)fail("scene key");return renderScene(s,t)}};
 }
 if(process.argv.includes("--self-test")){
  const script=Array.from({length:65},()=> "palabra").join(" "),ww=chunks(script);const sc=ww.map((_,i)=>({from:i,to:i+1,bg:"#dcece0",ground:"#a5c5a0",camera:[[250,430,1.4],[300,450,1.6],[270,500,1.2]],objects:[{type:"drop",x:260,y:400,fill:"#82bcc6",dx:60},{type:"pipe",x:270,y:540,fill:"#a5b5ab",w:200},{type:"tank",x:400,y:600,fill:"#aabbbb"},{type:"person",x:210,y:460,fill:"#e3d4b6"}]})); // 65 words gives 5 chunks, use 78 instead
