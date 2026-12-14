@@ -140,6 +140,7 @@ let turns=synthetic(story);
 function speakerAt(t){return turns.find(q=>t>=q.start&&t<q.end)?.speaker??-1;}
 function smooth(a,b,t){const x=Math.max(0,Math.min(1,(t-a)/(b-a)));return x*x*(3-2*x)}
 if(args["--self-test"]){
+ manifest.push(pilotStory({title:"Prueba de escena",dialogue:[{speaker:0,line:"¿Por qué estás aquí tan temprano?"},{speaker:1,line:"Para ver salir el sol."},{speaker:0,line:"Estamos mirando al oeste."}]}));
  for(const item of manifest){turns=synthetic(item);setTracks();await prepareBackground(null,item);const duration=turns.at(-1).end;
  for(const t of [0,1,turns.at(-1).start+.1,duration+.15,duration+(extraEnd[item.key]||1)-.1]){const c=shotFor(item.key,t,turns,duration),svg=sceneSvg(t,[{shape:"D",talking:1},{shape:"X"}],c,item.key,duration);const geometry=svg.replace(/data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/=]+/g,"[image]");if(/(?:NaN|Infinity|undefined)/.test(geometry))throw Error("Invalid motion "+item.key+" t="+t+" "+geometry.match(/.{0,60}(?:NaN|Infinity|undefined).{0,60}/)?.[0]);const r=await sharp(Buffer.from(svg)).metadata();if(r.width!==720||r.height!==1280)throw Error("Frame dimensions");await sharp(Buffer.from(svg)).png().toBuffer();}
  for(let t=0;t<duration+1;t+=.07)for(const k of [0,1])for(const side of [-1,1]){const p=posedArm(t,k,side,item,duration);if(Math.abs(Math.hypot(p.ex-p.sx,p.ey-p.sy)-72)>.02||Math.abs(Math.hypot(p.wx-p.ex,p.wy-p.ey)-68)>.02)throw Error("Limb length "+item.key);}
