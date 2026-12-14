@@ -6,7 +6,7 @@ const sha=s=>createHash("sha256").update(s).digest("hex");
 const eq=(a,b)=>typeof a==="string"&&typeof b==="string"&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
 const h={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
 function json(res,status,data,extra={}){res.writeHead(status,{...h,"Content-Type":"application/json; charset=utf-8",...extra});res.end(JSON.stringify(data));}
-function html(res,status,content){res.writeHead(status,{...h,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Frame-Options":"DENY"});res.end('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VMV Viral · Muse</title><style>body{font:16px system-ui;background:#f5f4f8;color:#222;padding:24px}main{max-width:520px;margin:6vh auto;padding:28px;background:white;border-radius:18px;border:1px solid #ddd}p{line-height:1.6}input,button{font:inherit;box-sizing:border-box;width:100%;padding:12px;margin-top:10px;border:1px solid #bbb;border-radius:9px}button{background:#6544cf;color:white;border:0}button[value=revoke]{background:#72565e}code{overflow-wrap:anywhere}small{color:#555}</style><main>'+content+'</main></html>');}
+function html(res,status,content,extra={}){res.writeHead(status,{...h,"Content-Type":"text/html; charset=utf-8","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'","X-Frame-Options":"DENY",...extra});res.end('<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VMV Viral · Muse</title><style>body{font:16px system-ui;background:#f5f4f8;color:#222;padding:24px}main{max-width:520px;margin:6vh auto;padding:28px;background:white;border-radius:18px;border:1px solid #ddd}p{line-height:1.6}input,button{font:inherit;box-sizing:border-box;width:100%;padding:12px;margin-top:10px;border:1px solid #bbb;border-radius:9px}button{background:#6544cf;color:white;border:0}button[value=revoke]{background:#72565e}code{overflow-wrap:anywhere}small{color:#555}</style><main>'+content+'</main></html>');}
 async function body(req){let n=0;const b=[];for await(const c of req){n+=c.length;if(n>65536)throw Error("Request too large");b.push(c);}return Buffer.concat(b).toString("utf8");}
 const rates=new Map();
 function limit(req,kind,max){const now=Date.now();for(const [k,v] of rates)if(v.until<now)rates.delete(k);const ip=String(req.socket?.remoteAddress||"unknown").slice(0,100);for(const k of [kind+":global",kind+":"+ip]){if(!rates.has(k)){if(rates.size>300)return false;rates.set(k,{count:0,until:now+60000});}if(++rates.get(k).count>(k.endsWith(":global")?max*4:max))return false;}return true;}
@@ -17,6 +17,21 @@ const tools=[
  tool("mark_published","Record an external Facebook or Instagram post only AFTER owner approval and successful publication in Muse. Receipt is self-reported, not verified against Meta. Does not publish, approve, schedule or change the MP4.",{id:{type:"string",format:"uuid"},network:{type:"string",enum:["facebook","instagram"]},external_post_id:{type:"string",minLength:1,maxLength:200},confirmed:{type:"boolean",const:true}},["id","network","external_post_id","confirmed"],false)
 ];
 const form='<h1>Conectar Muse</h1><p>Genera una clave exclusiva para consultar y descargar videos de tu galería privada, y registrar publicaciones realizadas externamente. No permite generar videos ni publicar en Meta desde VMV.</p><p>Usa tu token de propietario habitual de VMV Viral únicamente aquí. La nueva clave de Muse será válida durante 90 días. Generar otra revoca la anterior.</p><form method="post" action="/muse/connect"><label>Token privado de VMV Viral<input type="password" name="owner_token" required maxlength="1024" autocomplete="current-password"></label><button name="action" value="rotate">Generar clave de Muse</button><button name="action" value="revoke">Revocar clave de Muse</button></form>';
+// Same-origin browser form with a double-submit CSRF token. Safari may omit Origin
+// or send "null" after a privacy-preserving navigation; never accept a foreign Origin.
+const FORM_COOKIE="__Host-vmv_muse_form";
+function showForm(res,status=200,message=""){
+ const nonce=randomBytes(32).toString("base64url");
+ const page=form.replace('<form method="post" action="/muse/connect">','<form method="post" action="/muse/connect"><input type="hidden" name="csrf" value="'+nonce+'">');
+ html(res,status,page+message,{"Referrer-Policy":"same-origin","Set-Cookie":FORM_COOKIE+"="+nonce+"; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax"});
+}
+function formAuthorized(req,a){
+ const origin=req.headers.origin;
+ if(origin&&origin!=="null"&&origin!==ROOT)return false;
+ if(req.headers["sec-fetch-site"]==="cross-site")return false;
+ const cookie=String(req.headers.cookie||"").split(";").map(x=>x.trim()).find(x=>x.startsWith(FORM_COOKIE+"="))?.slice(FORM_COOKIE.length+1);
+ return typeof a.csrf==="string"&&/^[A-Za-z0-9_-]{43}$/.test(a.csrf)&&eq(cookie,a.csrf);
+}
 function validArgs(a,keys){return a&&typeof a==="object"&&!Array.isArray(a)&&Object.keys(a).every(k=>keys.includes(k));}
 async function ready(ctx,id){if(!uuid(id))throw Error("Invalid video ID");const r=await ctx.db("videos?id=eq."+id+"&status=eq.ready&select=id,topic,created_at,media_path,metadata&limit=1");if(!r?.[0]||r[0].media_path!==id+".mp4")throw Error("MP4 not available");return r[0];}
 async function signed(ctx,v){const r=await fetch(DB+"/storage/v1/object/sign/"+BUCKET+"/"+encodeURIComponent(v.media_path),{method:"POST",headers:{...ctx.dbHeaders(),"Content-Type":"application/json"},body:JSON.stringify({expiresIn:900}),signal:AbortSignal.timeout(15000),redirect:"error"});if(!r.ok)throw Error("Download signing failed");const a=await r.json();if(typeof a.signedURL!=="string")throw Error("Invalid download response");const u=new URL(a.signedURL.startsWith("/object/")?"/storage/v1"+a.signedURL:a.signedURL,DB);if(u.origin!==DB||u.pathname!=="/storage/v1/object/sign/"+BUCKET+"/"+v.media_path||!u.searchParams.has("token"))throw Error("Invalid signed download");return u.href;}
@@ -44,15 +59,16 @@ export function createMuseBridge(ctx,verifyOwner){return async(req,res)=>{
  const p=new URL(req.url,"http://localhost").pathname;if(p!=="/muse/mcp"&&p!=="/muse/connect")return false;
  try{
  if(p==="/muse/connect"){
-  if(req.method==="GET"){html(res,200,form);return true;}
-  if(req.method!=="POST"||req.headers.origin!==ROOT){json(res,403,{error:"forbidden"});return true;}
+  if(req.method==="GET"){showForm(res);return true;}
+  if(req.method!=="POST"){json(res,405,{error:"method_not_allowed"},{Allow:"GET, POST"});return true;}
   if(!limit(req,"owner",5)){json(res,429,{error:"rate_limited"});return true;}
   const a=Object.fromEntries(new URLSearchParams(await body(req)));
-  if(!["rotate","revoke"].includes(a.action)||!await verifyOwner(a.owner_token)){html(res,401,form+"<p>Acceso no autorizado.</p>");return true;}
+  if(!formAuthorized(req,a)){html(res,403,'<h1>Sesión de seguridad no válida</h1><p>Abre esta página en Safari, recarga el formulario y vuelve a intentarlo. No compartas tu token.</p><p><a href="/muse/connect">Abrir un formulario nuevo</a></p>');return true;}
+  if(!["rotate","revoke"].includes(a.action)||!await verifyOwner(a.owner_token)){showForm(res,401,"<p>Acceso no autorizado. Comprueba tu token privado de VMV Viral.</p>");return true;}
   const key=a.action==="rotate"?"vmvmuse_"+randomBytes(32).toString("base64url"):null;
   const rows=await ctx.db("muse_gallery_access?id=eq.1","PATCH",{key_hash:key?sha(key):null,expires_at:key?new Date(Date.now()+90*86400000).toISOString():null,updated_at:new Date().toISOString()});
   if(rows?.length!==1)throw Error("Key update not confirmed");
-  html(res,200,key?'<h1>Clave de Muse generada</h1><p>URL MCP: <code>'+ROOT+'/muse/mcp</code></p><p>Autenticación: API key (Authorization: Bearer).</p><p>Copia esta clave una sola vez en el campo seguro de Muse. No la envíes por chat.</p><input readonly aria-label="Clave de Muse" value="'+key+'"><p>Caduca en 90 días. La clave anterior quedó revocada. No se guarda la clave en texto plano.</p>':'<h1>Acceso de Muse revocado</h1><p>Ya no se pueden generar enlaces de descarga. Los enlaces emitidos previamente caducan en un máximo de 15 minutos.</p>');return true;
+  html(res,200,key?'<h1>Clave de Muse generada</h1><p>URL MCP: <code>'+ROOT+'/muse/mcp</code></p><p>Autenticación: API key (Authorization: Bearer).</p><p>Copia esta clave una sola vez en el campo seguro de Muse. No la envíes por chat.</p><input readonly aria-label="Clave de Muse" value="'+key+'"><p>Caduca en 90 días. La clave anterior quedó revocada. No se guarda la clave en texto plano.</p>':'<h1>Acceso de Muse revocado</h1><p>Ya no se pueden generar enlaces de descarga. Los enlaces emitidos previamente caducan en un máximo de 15 minutos.</p>',{"Set-Cookie":FORM_COOKIE+"=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax"});return true;
  }
  if(req.headers.origin&&req.headers.origin!==ROOT){json(res,403,{error:"forbidden"});return true;}
  if(!limit(req,"mcp",80)){json(res,429,{error:"rate_limited"});return true;}
@@ -82,7 +98,7 @@ if(process.argv.includes("--self-test")){
   throw Error("Unexpected database call");
  }};
  const handle=createMuseBridge(ctx,async s=>s==="test-owner-only");
- async function request(url,method,headers,payload){const req=Readable.from([Buffer.from(payload??"")]);Object.assign(req,{url,method,headers,socket:{remoteAddress:"test"}});let code,content="";const res={writeHead(c){code=c},end(b){content=b||""},get headersSent(){return code!==undefined}};await handle(req,res);return {code,content}}
+ async function request(url,method,headers,payload){const req=Readable.from([Buffer.from(payload??"")]);Object.assign(req,{url,method,headers,socket:{remoteAddress:"test"}});let code,content="",responseHeaders={};const res={writeHead(c,h){code=c;responseHeaders=h||{}},end(b){content=b||""},get headersSent(){return code!==undefined}};await handle(req,res);return {code,content,headers:responseHeaders}}
  const rpc=(method,params,key=testKey)=>request("/muse/mcp","POST",{authorization:"Bearer "+key},JSON.stringify({jsonrpc:"2.0",id:1,method,params}));
  const denied=await rpc("tools/list",{},"bad");
  if(denied.code!==401)throw Error("Unauthorized MCP accepted");
@@ -96,7 +112,14 @@ if(process.argv.includes("--self-test")){
  if(!noConfirm.result.isError||receipts.length)throw Error("Invalid receipt accepted");
  const report=JSON.parse((await rpc("tools/call",{name:"mark_published",arguments:{id,network:"facebook",external_post_id:"demo",confirmed:true}})).content);
  if(report.result.structuredContent.status!=="reported_published"||receipts.length!==1)throw Error("Receipt failed");
- const revoke=await request("/muse/connect","POST",{origin:ROOT},"owner_token=test-owner-only&action=revoke");
+ const f=await request("/muse/connect","GET",{}),cookie=f.headers["Set-Cookie"]?.split(";")[0],csrf=f.content.match(/name="csrf" value="([A-Za-z0-9_-]{43})"/)?.[1];
+ if(f.code!==200||!cookie||!csrf)throw Error("Form CSRF missing");
+ const payload="owner_token=test-owner-only&action=revoke&csrf="+csrf;
+ const forged=await request("/muse/connect","POST",{origin:"https://example.com",cookie},payload);
+ if(forged.code!==403||!access.key_hash)throw Error("Foreign origin allowed");
+ const noCookie=await request("/muse/connect","POST",{origin:"null"},payload);
+ if(noCookie.code!==403||!access.key_hash)throw Error("No-cookie CSRF allowed");
+ const revoke=await request("/muse/connect","POST",{origin:"null",cookie},payload);
  if(revoke.code!==200||(await rpc("tools/list",{})).code!==401)throw Error("Revocation failed");
  console.log("Muse MCP access, tool scope, receipt and revocation self-test passed");
 }
