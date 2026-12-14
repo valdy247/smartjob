@@ -41,7 +41,7 @@ async function request(sb,id,index,stage,content,structured=null){
 }
 function context(prev){return prev?JSON.stringify({environment:prev.environment,spatialRig:prev.spatialRig||"none",spatialMove:prev.spatialMove||"none",camera:prev.camera,subjects:prev.objects.filter(o=>!["rect","ellipse","line"].includes(o.type)).slice(0,5).map(o=>({type:o.type,x:o.x,y:o.y,w:o.w}))}):"Opening shot";}
 function prompt(row,beat,index,total,prev,feedback){
- return rubric+"\n"+guide+"\nIMPORTANT V5: Choose spatialRig=plumbing when narration specifically requires a toilet connected to a pipe (include toilet and pipe/pipe_cutaway objects), linked_people only for a human chain (include human_chain), energy only for a digester/generator (include digester or power_station). These rigs are complete 3D stages with physical joints and animated action; objects describe the matching beat and are not layered over the rig. Otherwise choose none. Choose spatialMove travel to follow the action, orbit for a new angle, reveal for an expanding view; do not repeat the same rig and movement for consecutive beats. Keep exact narration. Return only ONE scene (not named scenes), 6–14 objects. Main focus index is zero-based. World coordinates x270 y440 near center. Actual asset scale differs: a human_chain at w100 spans ~690 units, handshake ~270 units, person ~40 units wide and ~100 high; ordinary icons ~100 wide. Use coherent scale and grounded floor positions; don't place enormous bodies on top of tiny people. Keep major objects in the central 70% of the frame; avoid hiding important objects behind foreground blocks. Start and end camera points must have a visual purpose. At least one action should visibly evolve, either intrinsic animated asset or meaningful dx/dy/turn. Avoid arbitrary pulsing.\nTitle: "+row.title+"\nShot "+(index+1)+" of "+total+"\nExact current narration: "+beat.text+"\nPrevious approved composition: "+context(prev)+"\n"+(feedback?"REPAIR only these defects, and preserve what worked:\n"+feedback.slice(0,3400):"Choose a distinctive composition appropriate to this moment.");
+ return rubric+"\n"+guide+"\nIMPORTANT V5: Choose spatialRig=plumbing when narration specifically requires a toilet connected to a pipe (include toilet and pipe/pipe_cutaway objects), linked_people only for a human chain (include human_chain), energy only for a digester/generator (include digester or power_station). These rigs are complete 3D stages with physical joints and animated action; objects describe the matching beat and are not layered over the rig. Otherwise choose none. Choose spatialMove travel to follow the action, orbit for a new angle, reveal for an expanding view; do not repeat the same rig and movement for consecutive beats. Keep exact narration. Return only ONE scene (not named scenes), 6–14 objects. Main focus index is zero-based. World coordinates x270 y440 near center. Actual asset scale differs: a human_chain at w100 spans ~690 units, handshake ~270 units, person ~40 units wide and ~100 high; ordinary icons ~100 wide. Use coherent scale and grounded floor positions; don't place enormous bodies on top of tiny people. Keep major objects in the central 70% of the frame; avoid hiding important objects behind foreground blocks. Start and end camera points must have a visual purpose. At least one action should visibly evolve, either intrinsic animated asset or meaningful dx/dy/turn. Avoid arbitrary pulsing.\nTitle: "+row.title+"\nShot "+(index+1)+" of "+total+"\nExact current narration: "+beat.text+"\nPrevious approved composition: "+context(prev)+"\n"+(feedback?"REPAIR only these defects, and preserve what worked:\n"+feedback.slice(0,1800):"Choose a distinctive composition appropriate to this moment.");
 }
 async function sheet(scene){
  const frame=(_,t)=>renderScene(scene,t);await visualAudit(frame,["preview"],sharp);
@@ -64,7 +64,7 @@ export async function oneScene(sb,row,index,beat,total,prev,progress,{requestFn=
  let feedback="",last=null,review=null,priorRaw=null;
  for(let attempt=0;attempt<2;attempt++){
   const phase=attempt?"repair":"design";await progress(index,phase);
-  const inputs=[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)+(attempt&&priorRaw?"\nPrevious design, including the geometry and rig choice, to revise: "+JSON.stringify(priorRaw).slice(0,1800):"")}];
+  const inputs=[{type:"input_text",text:prompt(row,beat,index,total,prev,feedback)+(attempt&&priorRaw?"\nPrevious design, including the geometry and rig choice, to revise: "+JSON.stringify(priorRaw).slice(0,1000):"")}];
   if(attempt&&last){try{inputs.push(await sheet(last));}catch{}}
   const raw=await requestFn(sb,row.id,index,phase,inputs,schema);priorRaw=raw;
   try{
@@ -116,5 +116,11 @@ if(process.argv.includes("--self-test")){
  const raw={environment:"laboratory",focus:0,bg:"#bbccbb",ground:null,groundY:700,start:{x:270,y:440,z:1.4},mid:{x:290,y:455,z:1.5},end:{x:315,y:440,z:1.3},objects:[o,{...o,type:"pipe",x:85,w:100},{...o,type:"tank",x:420,w:70},{...o,type:"pump",x:400,y:620,w:55},{...o,type:"rect",x:270,y:680,w:350,h:25},{...o,type:"drop",x:210,y:440,w:18,dx:90}]};
  const sc=normalizeSceneV4(raw,b[0]);const image=await sharp(Buffer.from(renderScene(sc,.5))).resize(135,240).png().toBuffer();if(image.length<1000)throw Error("Scene rendering test");
  const all={scenes:b.map(beat=>normalizeSceneV4(raw,beat))};if(compileCinema(all,script).plan().map(p=>p[1]).join(" ")!==script)throw Error("Assembly integrity");
- console.log("V4 independent scene raster and exact assembly self-test passed");
+ const variants=[["plumbing",["toilet","pipe"]],["energy",["digester","power_station"]],["linked_people",["human_chain","person"]]];
+ for(const [rig,types] of variants){
+  const rr={...raw,spatialRig:rig,spatialMove:"travel",objects:raw.objects.map((x,i)=>i<2?{...x,type:types[i]}:x)};
+  const ss=normalizeSceneV4(rr,b[0]);if(ss.spatialRig!==rig)throw Error("Spatial selection failed "+rig);
+  await visualAudit((_,t)=>renderScene(ss,t),[rig],sharp);
+ }
+ console.log("V5 spatial selection, rendered motion, and exact assembly self-tests passed");
 }
