@@ -1,10 +1,11 @@
 // Declarative VMV Cinema Language v1. No executable code, markup or remote assets from the model.
 import {ink,ivory,mint,blue,gold,red,green,n,many,rect,ellipse,path,group,paper,svg,earth,moon,person,camera,smooth,zoom,curve,samplePath,mix} from "./vmv-overnight-art.mjs";
+import {ENVIRONMENTS,HERO_ASSETS,environment,hero} from "./vmv-cinematic-environments-v3.mjs";
 const color=c=>typeof c==="string"&&/^#[0-9a-fA-F]{6}$/.test(c);
 const number=(v,a,b)=>typeof v==="number"&&Number.isFinite(v)&&v>=a&&v<=b;
 const fail=m=>{throw Error("Cinema schema: "+m)};
 const assetNames=["person","earth","moon","sun","drop","pipe","toilet","glass","tank","filter","pump","house","tree","truck","bus","bulb","factory","bacterium","fish","clock","coin","heart","mountain","cloud","building","arrow","spark","grain","dinosaur"];
-const shapes=["rect","ellipse","line","path",...assetNames];
+const shapes=["rect","ellipse","line","path",...assetNames,...HERO_ASSETS];
 export const guide="VMV Cinema JSON v1: {scenes:[{from:0,to:2,bg:'#dcece0',ground:'#a5c5a0' or null,groundY:700,camera:[[x,y,zoom],[x,y,zoom],[x,y,zoom]],objects:[{type:'person' or asset name or rect/ellipse/line/path,x:270,y:450,w:100,h:100,fill:'#rrggbb',stroke:'#rrggbb',angle:0,dx:0,dy:0,turn:0,pulse:0,start:0,end:1,depth:0,repeat:1,gapX:0,gapY:0,d:'M0 0 L100 100'}]}]}. from inclusive/to exclusive are numbered narration chunks. Each scene covers 1–3 chunks; exactly contiguous coverage. 6–20 scenes. World coordinates x/y -1800..2400, visible camera anchor 270,440 on 540x960 portrait. Start zoom 1.2–2.8 near main object, reveal progressively; use curving camera routes, vary directions and angles. Ground optional. Objects are layered back to front, dimensions w/h for primitives; asset w is scale width (default 100). dx/dy movement during scene, turn degrees, pulse fractional scale, start/end visibility interval, depth 0..1 small parallax, repeat 1..16 with gap offsets. d only numeric SVG path coordinates relative to object, no tags. Use many layered elements and physical action, not a row of icons; no text. Assets: "+assetNames.join(", ")+". All fields except type,x,y,fill optional on object. Camera keyframes 3–6. At least 4 objects per scene and visible main subject. Use real environments, colored outlines and foreground/background layers. Avoid showing future action before narration; no words or captions in artwork.";
 export function chunks(script){const w=script.trim().split(/\s+/),out=[];let a=[];for(const token of w){a.push(token);if(a.length>=9&&(/[.!?;:,…]$/.test(token)||a.length>=13)){out.push(a.join(" "));a=[]}}if(a.length){if(a.length<4&&out.length)out[out.length-1]+=" "+a.join(" ");else out.push(a.join(" "))}return out}
 function checkObject(o){
@@ -20,6 +21,7 @@ export function validatePlan(plan,script){
  let words=chunks(script),ss=plan?.scenes;if(!Array.isArray(ss)||ss.length<6||ss.length>24)fail("scene count");
  let next=0;for(const s of ss){
  if(!s||s.from!==next||!Number.isInteger(s.to)||s.to<=next||s.to>words.length||s.to-next>3)fail("narration coverage");next=s.to;
+ if(s.environment!==undefined&&!ENVIRONMENTS.includes(s.environment))fail("environment");
  if(!color(s.bg)||!(s.ground==null||color(s.ground))||(s.groundY!==undefined&&!number(s.groundY,-1000,2400)))fail("background");
  if(!Array.isArray(s.camera)||s.camera.length<3||s.camera.length>6||s.camera.some(p=>!Array.isArray(p)||p.length!==3||!number(p[0],-1500,2100)||!number(p[1],-1500,2100)||!number(p[2],.45,3.5)))fail("camera");
  if(!Array.isArray(s.objects)||s.objects.length<4||s.objects.length>48)fail("objects");
@@ -67,12 +69,12 @@ function object(o,t,cam){let a=o.start??0,b=o.end??1;if(t<a||t>b)return "";let q
  else if(o.type==="ellipse")s=ellipse(0,0,w/2,h/2,o.fill,stroke,2);
  else if(o.type==="line")s=path("M"+n(-w/2)+" 0 H"+n(w/2),"none",o.fill,Math.min(h,35));
  else if(o.type==="path")s=path(o.d,o.fill,stroke,2);
- else {s=icon(o.type,t,o.fill);k*=w/100;}
+ else {s=HERO_ASSETS.includes(o.type)?hero(o.type,t,o.fill):icon(o.type,t,o.fill);k*=w/100;}
  return many(o.repeat??1,i=>group(x+i*(o.gapX??0),y+i*(o.gapY??0),k,s,angle))}
 export function compileCinema(plan,script){
  validatePlan(plan,script);let words=chunks(script),shots=[],map=new Map();
  for(let i=0;i<plan.scenes.length;i++){let s=plan.scenes[i],key="scene"+i;map.set(key,s);for(let j=s.from;j<s.to;j++)shots.push([key,words[j]])}
- return {plan:()=>shots,frame:(key,t)=>{const s=map.get(key);if(!s)fail("scene key");const q=smooth(t),route=curve(s.camera.map(p=>p.slice(0,2)),100),pos=samplePath(route,q).point,f=q*(s.camera.length-1),i=Math.min(s.camera.length-2,Math.floor(f)),z=zoom(s.camera[i][2],s.camera[i+1][2],f-i);let b=paper(s.bg);if(s.ground)b+=rect(-3000,s.groundY??700,7000,7000,s.ground);for(const o of s.objects)b+=object(o,t,pos);return svg(camera(b,pos[0],pos[1],z,[270,440]))}};
+ return {plan:()=>shots,frame:(key,t)=>{const s=map.get(key);if(!s)fail("scene key");const q=smooth(t),route=curve(s.camera.map(p=>p.slice(0,2)),100),pos=samplePath(route,q).point,f=q*(s.camera.length-1),i=Math.min(s.camera.length-2,Math.floor(f)),z=zoom(s.camera[i][2],s.camera[i+1][2],f-i);let b=s.environment?"":paper(s.bg);if(!s.environment&&s.ground)b+=rect(-3000,s.groundY??700,7000,7000,s.ground);for(const o of s.objects)b+=object(o,t,pos);return svg((s.environment?environment(s.environment,s.bg,pos,t):"")+camera(b,pos[0],pos[1],z,[270,440]))}};
 }
 if(process.argv.includes("--self-test")){
  const script=Array.from({length:65},()=> "palabra").join(" "),ww=chunks(script);const sc=ww.map((_,i)=>({from:i,to:i+1,bg:"#dcece0",ground:"#a5c5a0",camera:[[250,430,1.4],[300,450,1.6],[270,500,1.2]],objects:[{type:"drop",x:260,y:400,fill:"#82bcc6",dx:60},{type:"pipe",x:270,y:540,fill:"#a5b5ab",w:200},{type:"tank",x:400,y:600,fill:"#aabbbb"},{type:"person",x:210,y:460,fill:"#e3d4b6"}]})); // 65 words gives 5 chunks, use 78 instead
