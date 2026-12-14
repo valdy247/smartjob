@@ -1,3 +1,4 @@
+import {SPATIAL_RIGS,SPATIAL_MOVES,spatialSvg} from "./vmv-spatial-stage-v5.mjs";
 // Declarative VMV Cinema Language v1. No executable code, markup or remote assets from the model.
 import {ink,ivory,mint,blue,gold,red,green,n,many,rect,ellipse,path,group,paper,svg,earth,moon,person,camera,smooth,zoom,curve,samplePath,mix} from "./vmv-overnight-art.mjs";
 import {ENVIRONMENTS,HERO_ASSETS,environment,hero} from "./vmv-cinematic-environments-v3.mjs";
@@ -19,6 +20,7 @@ function checkObject(o){
 }
 export function validateScene(s){
  if(!s||typeof s!=="object")fail("scene");
+ if(s.spatialRig!==undefined&&(!SPATIAL_RIGS.includes(s.spatialRig)||!SPATIAL_MOVES.includes(s.spatialMove)))fail("spatial stage");
  if(s.environment!==undefined&&!ENVIRONMENTS.includes(s.environment))fail("environment");
  if(!color(s.bg)||!(s.ground==null||color(s.ground))||(s.groundY!==undefined&&!number(s.groundY,-1000,2400)))fail("background");
  if(!Array.isArray(s.camera)||s.camera.length<3||s.camera.length>6||s.camera.some(p=>!Array.isArray(p)||p.length!==3||!number(p[0],-1500,2100)||!number(p[1],-1500,2100)||!number(p[2],.45,3.5)))fail("camera");
@@ -76,7 +78,7 @@ function object(o,t,cam){let a=o.start??0,b=o.end??1;if(t<a||t>b)return "";let q
  else if(o.type==="path")s=path(o.d,o.fill,stroke,2);
  else {s=HERO_ASSETS.includes(o.type)?hero(o.type,t,o.fill):icon(o.type,t,o.fill);k*=w/100;}
  return many(o.repeat??1,i=>group(x+i*(o.gapX??0),y+i*(o.gapY??0),k,s,angle))}
-export function renderScene(s,t){const q=smooth(t),route=curve(s.camera.map(p=>p.slice(0,2)),100),pos=samplePath(route,q).point,f=q*(s.camera.length-1),i=Math.min(s.camera.length-2,Math.floor(f)),z=zoom(s.camera[i][2],s.camera[i+1][2],f-i);let b=s.environment?"":paper(s.bg);if(!s.environment&&s.ground)b+=rect(-3000,s.groundY??700,7000,7000,s.ground);for(const o of s.objects)b+=object(o,t,pos);return svg((s.environment?environment(s.environment,s.bg,pos,t):"")+camera(b,pos[0],pos[1],z,[270,440]))}
+export function renderScene(s,t){if(s.spatialRig)return spatialSvg(s.spatialRig,t,s.spatialMove);const q=smooth(t),route=curve(s.camera.map(p=>p.slice(0,2)),100),pos=samplePath(route,q).point,f=q*(s.camera.length-1),i=Math.min(s.camera.length-2,Math.floor(f)),z=zoom(s.camera[i][2],s.camera[i+1][2],f-i);let b=s.environment?"":paper(s.bg);if(!s.environment&&s.ground)b+=rect(-3000,s.groundY??700,7000,7000,s.ground);for(const o of s.objects)b+=object(o,t,pos);return svg((s.environment?environment(s.environment,s.bg,pos,t):"")+camera(b,pos[0],pos[1],z,[270,440]))}
 export function compileCinema(plan,script){
  validatePlan(plan,script);let words=chunks(script),shots=[],map=new Map();
  for(let i=0;i<plan.scenes.length;i++){let s=plan.scenes[i],key="scene"+i;map.set(key,s);for(let j=s.from;j<s.to;j++)shots.push([key,words[j]])}
