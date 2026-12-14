@@ -1,6 +1,6 @@
 // Private narrative status adapter. Uses the existing authenticated MCP route.
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const titles={"saliva-final-001":"El diluvio de saliva","unas-final-001":"Las uñas de toda la humanidad","cabello-final-001":"El cabello y los océanos","cabello-oceanos-neural-001":"El cabello y los océanos — voz neuronal","hair-journey-001":"El viaje de un cabello","hair-journey-002":"El viaje de un cabello — V2"};
+const titles={"saliva-cinema-002":"El diluvio de saliva — V2","saliva-final-001":"El diluvio de saliva","unas-final-001":"Las uñas de toda la humanidad","cabello-final-001":"El cabello y los océanos","cabello-oceanos-neural-001":"El cabello y los océanos — voz neuronal","hair-journey-001":"El viaje de un cabello","hair-journey-002":"El viaje de un cabello — V2"};
 export async function narrativeStatus({db,savedJob,root},id,withFile=false){
  if(!UUID.test(id||""))return null;
  const rows=await db("influencer_narrative_v1?widget_id=eq."+id+"&select=id,widget_id,state,plan,video_id&limit=1");
