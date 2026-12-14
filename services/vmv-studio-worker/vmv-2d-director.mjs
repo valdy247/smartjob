@@ -9,7 +9,13 @@ import sharp from "sharp";
 import {frame as referenceFrame} from "./vmv-documentary-fullscreen.mjs";
 import {REVISION,sceneSchema2D,guide2D,beats2D,normalize2D,validate2D,render2D,compile2D} from "./vmv-2d-scene.mjs";
 // Owner-requested single-video priority: fresh revision of the water documentary.
-export const PILOT_2D=Object.freeze(["c1-22"]);
+export const PILOT_2D=Object.freeze(["c1-25"]);
+const singleSchema=JSON.parse(JSON.stringify(sceneSchema2D));
+singleSchema.properties.layers.minItems=5;singleSchema.properties.layers.maxItems=14;
+singleSchema.properties.layers.items.properties.kind.enum=["vector"];
+singleSchema.properties.layers.items.properties.parts.minItems=1;
+singleSchema.properties.layers.items.properties.parts.maxItems=20;
+singleSchema.properties.layers.items.properties.hands.maxItems=0;
 const MODEL="gpt-5.4-mini-2026-03-17";
 const RETRY="2D bounded-response recovery";
 const caps=(schema,attempt)=>schema?(attempt?18000:12000):(attempt?3000:1800);
@@ -63,7 +69,7 @@ export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,relea
  const row=rows.find(r=>(r.state==="pending"||r.state==="failed"&&r.failure===RETRY&&Object.values(r.autonomous_audit?.receipts||{}).every(x=>["completed","incomplete","terminal"].includes(x.status)))&&typeof r.script==="string"&&r.script.trim());
  if(!row||shouldStop()||!tryCommercialSlot())return false;
  let dir,claimed=false;
- const plan={revision:REVISION,scenes:[]},audit={revision:REVISION,pass:false,model:MODEL,receipts:{},sceneAudits:[],...(row.state==="failed"?{priorAttempt:row.autonomous_audit,recovery:RETRY}:{})};
+ const plan={revision:REVISION,mode:"single-shot",scenes:[]},audit={revision:REVISION,pass:false,model:MODEL,receipts:{},sceneAudits:[],...(row.state==="failed"?{priorAttempt:row.autonomous_audit,recovery:RETRY}:{})};
  let beats=[];
  const save=async fields=>{const r=await table().update({...fields,updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("2D checkpoint write failed");};
  const progress=(i,stage)=>({phase:"autonomous-2d",revision:REVISION,completed:plan.scenes.length,scene:i+1,total:beats.length,stage});
@@ -88,7 +94,7 @@ export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,relea
   throw Error("2D response recovery exhausted");
  };
  try{
-  beats=beats2D(row.script);
+  const exact=row.script.trim().replace(/\s+/g," ");if(exact.length>220||exact.split(" ").length>30)throw Error("Single-shot narration too long");beats=[exact];
   const claim=await table().update({state:"working",failure:null,autonomous_plan:plan,autonomous_audit:audit,progress:progress(0,"start"),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state",row.state).select("id");
   if(claim.error)throw Error("2D claim failed");if(claim.data?.length!==1)return false;claimed=true;
   dir=await mkdtemp(path.join(tmpdir(),"vmv-2d-director-"));sharp.cache(false);sharp.concurrency(1);
@@ -97,8 +103,8 @@ export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,relea
    if(shouldStop())throw Error("2D stopped at checkpoint; no automatic paid retry");
    const previous=plan.scenes.at(-1);let feedback="",accepted=null,review=null,priorRaw=null;
    for(let attempt=0;attempt<2;attempt++){
-    const prompt=guide2D+"\nReference image: three actual frames from approved hair documentary. Use this style, NOT the same subject unless relevant. Make fresh geometry and choreography for this script. Use 6–10 carefully drawn layers, usually 2–5 vector parts each and 2–3 keyframes, adding more only for meaningful visible detail or action. Keep IDs short. Do not repeat geometry or redundant keyframes; use reusable props when relevant. Keep all required fields and complete the JSON object.\nTitle: "+row.title+"\nNarration beat "+(i+1)+"/"+beats.length+": "+beats[i]+"\nPrevious: "+desc(previous)+"\nNext beat (context only; do not depict early): "+(beats[i+1]||"end")+"\n"+(feedback?"Fix these concrete issues: "+feedback+"\nPrevious design (repair it, not a random new scene): "+JSON.stringify(priorRaw).slice(0,18000):"");
-    const proposed=await request(i,attempt?"repair":"design",[{type:"input_text",text:prompt},ref],sceneSchema2D);priorRaw=proposed;
+    const prompt=guide2D+"\nIMPORTANT: This is ONE continuous 6–10 second animated opening shot for a DIFFERENT video. All layers must be vector with nonempty parts and hands [], no stock props, no reuse of prior documentary geometry. New art direction: warm terracotta, deep forest green, golden light, dark plum outlines, a contemporary bathroom in SIDE VIEW with a clearly recognizable ceramic toilet, exposed S-trap cutaway, floor tiles and a cabinet. Create a visible sequence: waste falls with gravity inside the bowl, water carries it through the S-shaped trap, then follow the waste through a pipe toward the energy conversion concept. Use an original, purposeful pan/zoom and independent motion of water and waste; no graphic bodily details, no human waste outside plumbing, no text. Build visually coherent layered artwork, with meaningful overlap and shadows, not simplistic symbols. Use the reference only for craftsmanship.\nReference image: three actual frames from approved hair documentary. Use this style, NOT the same subject unless relevant. Make fresh geometry and choreography for this script. Use 6–10 carefully drawn layers, usually 2–5 vector parts each and 2–3 keyframes, adding more only for meaningful visible detail or action. Keep IDs short. Do not repeat geometry or redundant keyframes; use reusable props when relevant. Keep all required fields and complete the JSON object.\nTitle: "+row.title+"\nNarration beat "+(i+1)+"/"+beats.length+": "+beats[i]+"\nPrevious: "+desc(previous)+"\nNext beat (context only; do not depict early): "+(beats[i+1]||"end")+"\n"+(feedback?"Fix these concrete issues: "+feedback+"\nPrevious design (repair it, not a random new scene): "+JSON.stringify(priorRaw).slice(0,18000):"");
+    const proposed=await request(i,attempt?"repair":"design",[{type:"input_text",text:prompt},ref],singleSchema);priorRaw=proposed;
     let raw,visual;try{raw=normalize2D(proposed);visual=await preview(dir,raw,previous);}catch(e){feedback=String(e.message).slice(0,1000);continue;}
     review=normalizeAudit(await request(i,attempt?"reaudit":"audit",[{type:"input_text",text:auditPrompt+"\nExact beat: "+beats[i]+"\nPrevious: "+desc(previous)},visual,ref]));
     if(review.pass){accepted=raw;break;}feedback=JSON.stringify(review).slice(0,1500);
