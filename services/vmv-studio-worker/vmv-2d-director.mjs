@@ -7,10 +7,11 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import {frame as referenceFrame} from "./vmv-documentary-fullscreen.mjs";
-import {REVISION,sceneSchema2D,guide2D,beats2D,validate2D,render2D,compile2D} from "./vmv-2d-scene.mjs";
+import {REVISION,sceneSchema2D,guide2D,beats2D,normalize2D,validate2D,render2D,compile2D} from "./vmv-2d-scene.mjs";
 // Owner-requested single-video priority: fresh revision of the water documentary.
 export const PILOT_2D=Object.freeze(["c1-22"]);
 const MODEL="gpt-5.4-mini-2026-03-17",MAX_OUTPUT=7500;
+const RETRY="2D normalized-layer recovery";
 const exec=promisify(execFile),W=180,H=320;
 async function raster(dir,svg){
  if(typeof svg!=="string"||svg.length>1024*1024||/NaN|Infinity|undefined/.test(svg))throw Error("Invalid preview SVG");
@@ -49,31 +50,31 @@ function normalizeAudit(a){if(typeof a?.pass!=="boolean"||!Number.isInteger(a.sc
 export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,releaseCommercialSlot}){
  const table=()=>sb.from("overnight_queue_v1");
  // Only the owner-selected water documentary in this validation batch. A failed pilot stops the batch rather than producing more bad videos.
- const q=await table().select("id,title,script,state,position,attempts,autonomous_audit").in("id",PILOT_2D).order("position");
+ const q=await table().select("id,title,script,state,position,attempts,failure,autonomous_audit").in("id",PILOT_2D).order("position");
  if(q.error)throw Error("2D queue read failed");
  const rows=q.data||[];
- if(rows.some(r=>r.state==="working"||r.state==="prepared"||r.state==="failed"&&r.autonomous_audit?.revision===REVISION))return false;
- const row=rows.find(r=>r.state==="pending"&&typeof r.script==="string"&&r.script.trim());
+ if(rows.some(r=>r.state==="working"||r.state==="prepared"||r.state==="failed"&&r.autonomous_audit?.revision===REVISION&&r.failure!==RETRY))return false;
+ const row=rows.find(r=>(r.state==="pending"||r.state==="failed"&&r.failure===RETRY&&Object.values(r.autonomous_audit?.receipts||{}).every(x=>x.status==="completed"))&&typeof r.script==="string"&&r.script.trim());
  if(!row||shouldStop()||!tryCommercialSlot())return false;
  let dir,claimed=false;
- const plan={revision:REVISION,scenes:[]},audit={revision:REVISION,pass:false,model:MODEL,receipts:{},sceneAudits:[]};
+ const plan={revision:REVISION,scenes:[]},audit={revision:REVISION,pass:false,model:MODEL,receipts:{},sceneAudits:[],...(row.state==="failed"?{priorAttempt:row.autonomous_audit,recovery:RETRY}:{})};
  let beats=[];
  const save=async fields=>{const r=await table().update({...fields,updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("2D checkpoint write failed");};
  const progress=(i,stage)=>({phase:"autonomous-2d",revision:REVISION,completed:plan.scenes.length,scene:i+1,total:beats.length,stage});
  const request=async(i,stage,content,schema)=>{const k=i+":"+stage;if(audit.receipts[k])throw Error("Duplicate paid request prevented");if(Object.keys(audit.receipts).length>=beats.length*4)throw Error("2D call limit");audit.receipts[k]={status:"reserved",at:new Date().toISOString()};await save({autonomous_audit:audit,progress:progress(i,stage)});const r=await provider(content,schema);audit.receipts[k]={status:"completed",usage:r.usage,at:new Date().toISOString()};await save({autonomous_audit:audit,progress:progress(i,stage+"-received")});return r.result;};
  try{
   beats=beats2D(row.script);
-  const claim=await table().update({state:"working",failure:null,autonomous_plan:plan,autonomous_audit:audit,progress:progress(0,"start"),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","pending").select("id");
+  const claim=await table().update({state:"working",failure:null,autonomous_plan:plan,autonomous_audit:audit,progress:progress(0,"start"),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state",row.state).select("id");
   if(claim.error)throw Error("2D claim failed");if(claim.data?.length!==1)return false;claimed=true;
   dir=await mkdtemp(path.join(tmpdir(),"vmv-2d-director-"));sharp.cache(false);sharp.concurrency(1);
   const ref=await sheet(await Promise.all([]).then(async()=>{const a=[];for(const key of ["ocean:0","cut:0","collect:0"])a.push(await raster(dir,referenceFrame(key,.55)));return a;}));
   for(let i=0;i<beats.length;i++){
    if(shouldStop())throw Error("2D stopped at checkpoint; no automatic paid retry");
-   const previous=plan.scenes.at(-1);let feedback="",accepted=null,review=null;
+   const previous=plan.scenes.at(-1);let feedback="",accepted=null,review=null,priorRaw=null;
    for(let attempt=0;attempt<2;attempt++){
-    const prompt=guide2D+"\nReference image: three actual frames from approved hair documentary. Use this style, NOT the same subject unless relevant. Make fresh geometry and choreography for this script.\nTitle: "+row.title+"\nNarration beat "+(i+1)+"/"+beats.length+": "+beats[i]+"\nPrevious: "+desc(previous)+"\nNext beat (context only; do not depict early): "+(beats[i+1]||"end")+"\n"+(feedback?"Fix these concrete issues: "+feedback:"");
-    const raw=await request(i,attempt?"repair":"design",[{type:"input_text",text:prompt},ref],sceneSchema2D);
-    let visual;try{validate2D(raw);visual=await preview(dir,raw,previous);}catch(e){feedback=String(e.message).slice(0,1000);continue;}
+    const prompt=guide2D+"\nReference image: three actual frames from approved hair documentary. Use this style, NOT the same subject unless relevant. Make fresh geometry and choreography for this script.\nTitle: "+row.title+"\nNarration beat "+(i+1)+"/"+beats.length+": "+beats[i]+"\nPrevious: "+desc(previous)+"\nNext beat (context only; do not depict early): "+(beats[i+1]||"end")+"\n"+(feedback?"Fix these concrete issues: "+feedback+"\nPrevious design (repair it, not a random new scene): "+JSON.stringify(priorRaw).slice(0,18000):"");
+    const proposed=await request(i,attempt?"repair":"design",[{type:"input_text",text:prompt},ref],sceneSchema2D);priorRaw=proposed;
+    let raw,visual;try{raw=normalize2D(proposed);visual=await preview(dir,raw,previous);}catch(e){feedback=String(e.message).slice(0,1000);continue;}
     review=normalizeAudit(await request(i,attempt?"reaudit":"audit",[{type:"input_text",text:auditPrompt+"\nExact beat: "+beats[i]+"\nPrevious: "+desc(previous)},visual,ref]));
     if(review.pass){accepted=raw;break;}feedback=JSON.stringify(review).slice(0,1500);
    }
