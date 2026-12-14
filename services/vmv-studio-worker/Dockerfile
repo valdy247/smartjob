@@ -29,5 +29,6 @@ RUN python3 -m venv /opt/vmv-tts && (/opt/vmv-tts/bin/pip install --no-cache-dir
 RUN node --check vmv-cinema-batch.mjs && node vmv-cinema-batch.mjs --self-test
 RUN node --check vmv-approved-render.mjs && node vmv-approved-render.mjs --self-test
 RUN node --check viral.mjs && node --test vmv-feed-reuse.test.mjs
+RUN node --check vmv-influencer-pilot.mjs && node --check vmv-influencer-spec.mjs && node --test vmv-influencer-spec.test.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
