@@ -103,6 +103,10 @@ if(["hair-journey-001","hair-journey-002"].includes(process.env.VMV_NARRATIVE_PI
  const {runNarrativePilot}=await import("./vmv-narrative-runner.mjs");
  void runNarrativePilot({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("narrative_pilot_unavailable"));
 }
+if(process.env.VMV_OVERNIGHT_QUEUE==="collection-20261214"){
+ const {runOvernightQueue}=await import("./vmv-overnight-runner.mjs");
+ void runOvernightQueue({tryCommercialSlot,releaseCommercialSlot,shouldStop:()=>stopping}).catch(e=>console.error("overnight_queue_unavailable",String(e.message).slice(0,160)));
+}
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
