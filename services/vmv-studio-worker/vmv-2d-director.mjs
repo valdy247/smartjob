@@ -1,4 +1,4 @@
-// Autonomous documentary 2D pilot. Three explicitly bounded scripts, sequential private review.
+// Autonomous documentary 2D pilot. One explicitly bounded script, private review.
 // Durable per-request receipts in the existing queue row; no repeat if a paid response is unresolved.
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
@@ -8,7 +8,8 @@ import path from "node:path";
 import sharp from "sharp";
 import {frame as referenceFrame} from "./vmv-documentary-fullscreen.mjs";
 import {REVISION,sceneSchema2D,guide2D,beats2D,validate2D,render2D,compile2D} from "./vmv-2d-scene.mjs";
-export const PILOT_2D=Object.freeze(["c1-15","c1-16","c1-17"]);
+// Owner-requested single-video priority: fresh revision of the water documentary.
+export const PILOT_2D=Object.freeze(["c1-22"]);
 const MODEL="gpt-5.4-mini-2026-03-17",MAX_OUTPUT=7500;
 const exec=promisify(execFile),W=180,H=320;
 async function raster(dir,svg){
@@ -47,7 +48,7 @@ async function provider(content,schema){
 function normalizeAudit(a){if(typeof a?.pass!=="boolean"||!Number.isInteger(a.score)||a.score<0||a.score>100||!Array.isArray(a.blocking)||!Array.isArray(a.suggestions)||typeof a.summary!=="string")throw Error("Invalid visual audit");return {pass:a.pass&&a.score>=80&&a.blocking.length===0,score:a.score,blocking:a.blocking.map(x=>String(x).slice(0,500)).slice(0,10),suggestions:a.suggestions.map(x=>String(x).slice(0,500)).slice(0,10),summary:a.summary.slice(0,900)};}
 export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,releaseCommercialSlot}){
  const table=()=>sb.from("overnight_queue_v1");
- // Advance through the three known scripts. A failed pilot stops the batch rather than producing more bad videos.
+ // Only the owner-selected water documentary in this validation batch. A failed pilot stops the batch rather than producing more bad videos.
  const q=await table().select("id,title,script,state,position,attempts,autonomous_audit").in("id",PILOT_2D).order("position");
  if(q.error)throw Error("2D queue read failed");
  const rows=q.data||[];
