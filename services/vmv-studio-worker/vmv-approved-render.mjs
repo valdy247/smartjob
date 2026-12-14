@@ -15,6 +15,7 @@ export function walkPose(t){
 import {createClient} from "@supabase/supabase-js";
 import sharp from "sharp";
 import {manifest,extraEnd,pauses,VOICES} from "./vmv-approved-comedy.mjs";
+import {pilotStory} from "./vmv-influencer-spec.mjs";
 import {makeBackdrop,spriteDefs,spriteSvg,poseFor,shotFor,stage} from "./vmv-comedy-stage.mjs";
 import {mkdtemp,readFile,writeFile,rm,open,mkdir,chmod,stat} from "node:fs/promises";
 import {createReadStream,createWriteStream} from "node:fs";
@@ -118,9 +119,22 @@ const W=720,H=1280,FPS=24,MAX=50_000_000;
 sharp.concurrency(1);sharp.cache(false);
 const args=Object.fromEntries(process.argv.slice(2).map(s=>{const i=s.indexOf("=");return i<0?[s,true]:[s.slice(0,i),s.slice(i+1)]}));
 
+const influencerId=String(args["--influencer-id"]||"");
+const isInfluencer=Boolean(influencerId);
+if(isInfluencer){
+ if(process.env.VMV_INFLUENCER_PILOT!=="incentives-pair-001"||!/^pair-001-[12]$/.test(influencerId)||args["--reuse-id"]||args["--self-test"])throw Error("Pilot authorization missing");
+ const pair=[[process.env.VMV_SUPABASE_URL,process.env.VMV_SUPABASE_SECRET_KEY],[process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY]].find(([u,k])=>u&&k&&new URL(u).hostname==="sxwxxnkjvtrscslcpudy.supabase.co");
+ if(!pair)throw Error("Pilot storage unavailable");
+ const client=createClient(...pair,{db:{schema:"vmv_viral"}});
+ const row=await client.from("influencer_pilot_v1").select("state,scripts").eq("id","incentives-pair-001").single();
+ const item=row.data?.scripts?.find(x=>x.blindId===influencerId);
+ if(row.error||row.data?.state!=="working"||!item?.script)throw Error("No admitted pilot script");
+ manifest.push(pilotStory(item.script));
+}
 const source=String(args["--source"]||"");
+if(isInfluencer&&source!=="influencer")throw Error("Invalid influencer source");
 let story=manifest.find(m=>m.source===source)||(args["--self-test"]?manifest[0]:null);if(!story)throw Error("Unknown owner-only story");if(typeof story.caption!=="string"||story.caption.trim().length<40)throw Error("Missing useful social caption");
-const reuseId=String(args["--reuse-id"]||"");const isReuse=Boolean(reuseId);if(isReuse&&!/^[a-f0-9-]{36}$/i.test(reuseId))throw Error("Invalid reuse job");let reuseJob=null,voiceMode="professional";const pilotKey=isReuse?"reuse-"+reuseId:"approved-comedy-v4-20261213-"+story.key+"-01";
+const reuseId=String(args["--reuse-id"]||"");const isReuse=Boolean(reuseId);if(isReuse&&!/^[a-f0-9-]{36}$/i.test(reuseId))throw Error("Invalid reuse job");let reuseJob=null,voiceMode=isInfluencer?"preview":"professional";const pilotKey=isInfluencer?"influencer-"+influencerId:isReuse?"reuse-"+reuseId:"approved-comedy-v4-20261213-"+story.key+"-01";
 const synthetic=item=>item.lines.map((q,i)=>({start:i*2.4,end:(i+1)*2.4,speaker:q[0]}));
 let turns=synthetic(story);
 function speakerAt(t){return turns.find(q=>t>=q.start&&t<q.end)?.speaker??-1;}
@@ -186,7 +200,7 @@ async function installRhubarb(){
  if(!binary)throw Error("Rhubarb executable missing");await writeFile(path.join(dst,".ready"),binary);return binary;
 }
 async function approvedVoice(){
- const key=isReuse?"reuse-audio/"+reuseId+".json":"approved-audio/v4-20261213/"+story.key+".json",claim=key+".attempt";
+ const key=isInfluencer?"forbidden-influencer-audio":isReuse?"reuse-audio/"+reuseId+".json":"approved-audio/v4-20261213/"+story.key+".json",claim=key+".attempt";
  const saved=await refs.download(key);
  let data;
  if(!saved.error){data=JSON.parse(await saved.data.text());}
@@ -244,7 +258,8 @@ try{
  const cues=JSON.parse(await readFile(file("cues.json"),"utf8")).mouthCues;
  if(!Array.isArray(cues)||!cues.length||cues.some(c=>!Number.isFinite(c.start)||!Number.isFinite(c.end)||c.end<c.start||!/^[A-HX]$/.test(c.value)))throw Error("Invalid phonetic cues");
  if(new Set(cues.map(c=>c.value)).size<2)throw Error("No meaningful speech animation cues");
- const totalDuration=duration+(extraEnd[story.key]||1);
+ if(isInfluencer&&duration>14.5)throw Error("Pilot speech exceeds target duration; no truncation");
+ const totalDuration=isInfluencer?15:duration+(extraEnd[story.key]||1);
  const pcm=run("ffmpeg",["-v","error","-i",file("voice.mp3"),"-f","s16le","-ac","1","-ar","16000","pipe:1"]);
  const samples=new Int16Array(Math.floor(pcm.length/2));for(let i=0;i<samples.length;i++)samples[i]=pcm.readInt16LE(i*2);
  const states=[{energy:0,accent:0,talking:0},{energy:0,accent:0,talking:0}];
@@ -268,7 +283,7 @@ try{
  const buffer=await readFile(output),id=isReuse?reuseId:randomUUID(),sha=createHash("sha256").update(buffer).digest("hex");
  const up=await media.upload(id+".mp4",buffer,{contentType:"video/mp4"});if(up.error)throw up.error;
  const metadata={source:"chatgpt",provider:"local-cpu",model:"rhubarb-1.14.0-hybrid-v1",scene:story.scene,voiceProvider,background:{source:"original-layered-illustration",asset:backgroundKey,width:1080,height:1920,fit:"cover",independent:true},motionFeatures:["dialogue-keyed-arm-poses","coordinated-elbow-wrist","open-palm-gestures","uncrossed-standing-legs","raster-background-layer","ground-contact-shadows","independent-transparent-props","object-keyframes","comic-reaction"],pilotKey,motionMode:"independent-svg-joints",eyeCount:[2,2],cameraShots:["two","right","left","reaction","two"],category:"Cinema Engine",duration:d,width:W,height:H,bytes:buffer.length,requiresHumanReview:true,lipSyncVerified:false,sourceVideoId:null,dialogue:story.lines.map(q=>q.slice(0,2)),voiceModel:"eleven_v4",transparentProps:Object.keys(spriteDefs),voiceSegments:turns,cueCount:cues.length};
- metadata.voiceModel=voiceProvider;metadata.recipeKey=story.key;metadata.recipeVersion="approved-comedy-v4";metadata.sourceVideoId=isReuse?reuseJob.data.reuseSpec.sourceVideoId:null;metadata.preview=voiceMode==="preview";metadata.sha256=sha;
+ metadata.voiceModel=voiceProvider;metadata.recipeKey=story.key;metadata.recipeVersion=isInfluencer?"influencer-pilot-v1":"approved-comedy-v4";if(isInfluencer){metadata.category="VMV Influencer";metadata.blindId=influencerId;metadata.gptPlanDraft={excluded:true};}metadata.sourceVideoId=isReuse?reuseJob.data.reuseSpec.sourceVideoId:null;metadata.preview=voiceMode==="preview";metadata.sha256=sha;
  const topic=story.title+" - VMV Cinema 4.0 ("+story.scene+")"+(isReuse?(voiceMode==="preview"?" · Prueba de voz":" · Nueva versión"):"");
  const caption=story.caption+(voiceMode==="preview"?" | Voz de prueba local; no es una versión profesional.":"");
  if(isReuse){
