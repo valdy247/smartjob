@@ -11,8 +11,8 @@ export function combineScenes(sources){
 export function sceneOutputCap(remaining,unwritten){
  // No cumulative output-token cap. Size the next request from the remaining financial allowance.
  if(!Number.isFinite(remaining)||!Number.isInteger(unwritten)||unwritten<1)throw Error("Invalid scene allowance");
- const available=(remaining-.27)/unwritten;
- const cap=Math.min(10000,Math.floor((available-.009)*100000));
+ const available=remaining-.27-.015;
+ const cap=Math.min(16000,Math.floor(available*100000));
  if(cap<2200)throw Error("Remaining dollar budget insufficient for another scene and final render");
  return cap;
 }
