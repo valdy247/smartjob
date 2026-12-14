@@ -10,7 +10,9 @@ import sharp from "sharp";
 import {visualAudit} from "./vmv-camera-director-v2.mjs";
 import {compileCinema} from "./vmv-cinema-language-v1.mjs";
 import {PILOT_IDS} from "./vmv-autonomous-director-v1.mjs";
-import {prepareAutonomousV4,lowMemoryVisualAudit} from "./vmv-autonomous-director-v4.mjs";
+import {lowMemoryVisualAudit} from "./vmv-autonomous-director-v4.mjs";
+import {prepare2D,PILOT_2D} from "./vmv-2d-director.mjs";
+import {compile2D,REVISION as REVISION_2D} from "./vmv-2d-scene.mjs";
 const FPS=30;
 const normalize=s=>s.trim().replace(/\s+/g," ");
 const run=async(cmd,args,timeout=180000)=>(await promisify(execFile)(cmd,args,{timeout,maxBuffer:1024*1024})).stdout;
@@ -44,7 +46,7 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  async function save(fields){const {plan,...rest}=fields;const r=await table().update({...rest,...(plan?{progress:plan}:{}),updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("State write failed")}
  try{
  const lock=async()=>{const until=Date.now()+120000;while(!(locked=tryCommercialSlot())){if(Date.now()>until)throw Error("Engine occupied");await new Promise(r=>setTimeout(r,2000));}};
- if(boundedChain)await lock();
+ if(boundedChain||row.autonomous_audit?.revision===REVISION_2D)await lock();
  validate(SHOTS,EXACT,frame);const visualReport=boundedChain?await lowMemoryVisualAudit(frame,SHOTS.map(x=>x[0])):await visualAudit(frame,SHOTS.map(x=>x[0]),sharp);await save({plan:{phase:"voice",total:SHOTS.length}});if(!locked)await lock();
  dir=await mkdtemp(path.join(tmpdir(),"vmv-overnight-"));sharp.concurrency(1);sharp.cache(false);
  const python="/opt/vmv-tts/bin/python",modelDir=path.join(tmpdir(),"vmv-piper-preview"),model=path.join(modelDir,"es_ES-sharvard-medium.onnx");await mkdir(modelDir,{recursive:true});try{await stat(model);await stat(model+".json")}catch{await run(python,["-m","piper_tts.download_voices","--data-dir",modelDir,"es_ES-sharvard-medium"],150000)}
@@ -90,7 +92,7 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  await save({plan:{phase:"verify",completed:plans.length,total:plans.length,duration:clock}});const d=await dur(out),streams=JSON.parse(await run("ffprobe",["-v","error","-show_streams","-of","json",out])).streams,v=streams.find(x=>x.codec_type==="video"),a=streams.find(x=>x.codec_type==="audio");if(!v||!a||v.width!==720||v.height!==1280||Math.abs(d-clock)>.15||Math.abs(Number(v.duration)-Number(a.duration))>.2)throw Error("Final audiovisual validation");
  const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("File size");
  const id=randomUUID(),sha=createHash("sha256").update(bytes).digest("hex"),media=sb.storage.from("vmv-viral-media");const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("Upload failed");
- const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title+(tableName==="creative_room_jobs"?" — Sala creativa":row.autonomous_audit?.version===4?" — Director V4":row.autonomous_plan?" — Director V3":""),p_caption:"Guion íntegro; animación procedural propia; revisión privada, cifras del guion sin nueva verificación.",p_metadata:{category:tableName==="creative_room_jobs"?"VMV Creative Room":"VMV Narrative Lab",...(tableName==="creative_room_jobs"?{creativeRoomIdeaId:row.id}:{}),duration:d,width:720,height:1280,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:EXACT,shotCount:cutCount,maxShotDuration:maxShot,directorMode:row.autonomous_audit?.version===4?"autonomous-scene-v4":row.autonomous_plan?"autonomous-pilot-v1":"overnight-supervised",...(row.autonomous_plan?{aiVisualReview:row.autonomous_audit,aiCostReserveMaxMicros:row.autonomous_audit?.version===4?1440000:1000000}:{}),cameraEngine:"multidirectional-route-v2",visualReport,fps:FPS,captionTiming:"phrase-duration-weighted",engineVersion:VERSION,requiresHumanReview:true,gptPlanDraft:{excluded:true},...(row.autonomous_plan?{}:{costEstimateMicros:0})},p_download_key:randomUUID()+randomUUID()});if(reg.error)throw Error("Register failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await save({state:"review",video_id:reg.data.id,plan:{phase:"ready",completed:plans.length,total:plans.length,duration:d,shotCount:cutCount,maxShotDuration:maxShot,voice:"piper-preview",narrationIntegrity:true}});console.log("overnight_ready",reg.data.id,d.toFixed(2),cutCount);
+ const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title+(tableName==="creative_room_jobs"?" — Sala creativa":row.autonomous_audit?.revision===REVISION_2D?" — Documental 2D":row.autonomous_audit?.version===4?" — Director V4":row.autonomous_plan?" — Director V3":""),p_caption:"Guion íntegro; animación procedural propia; revisión privada, cifras del guion sin nueva verificación.",p_metadata:{category:tableName==="creative_room_jobs"?"VMV Creative Room":"VMV Narrative Lab",...(tableName==="creative_room_jobs"?{creativeRoomIdeaId:row.id}:{}),duration:d,width:720,height:1280,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:EXACT,shotCount:cutCount,maxShotDuration:maxShot,directorMode:row.autonomous_audit?.revision===REVISION_2D?REVISION_2D:row.autonomous_audit?.version===4?"autonomous-scene-v4":row.autonomous_plan?"autonomous-pilot-v1":"overnight-supervised",...(row.autonomous_plan?{aiVisualReview:row.autonomous_audit,...(row.autonomous_audit?.revision===REVISION_2D?{}:{aiCostReserveMaxMicros:row.autonomous_audit?.version===4?1440000:1000000})}:{}),cameraEngine:row.autonomous_audit?.revision===REVISION_2D?"keyframed-layer-follow-2d":"multidirectional-route-v2",visualReport,fps:FPS,captionTiming:"phrase-duration-weighted",engineVersion:VERSION,requiresHumanReview:true,gptPlanDraft:{excluded:true},...(row.autonomous_plan?{}:{costEstimateMicros:0})},p_download_key:randomUUID()+randomUUID()});if(reg.error)throw Error("Register failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await save({state:"review",video_id:reg.data.id,plan:{phase:"ready",completed:plans.length,total:plans.length,duration:d,shotCount:cutCount,maxShotDuration:maxShot,voice:"piper-preview",narrationIntegrity:true}});console.log("overnight_ready",reg.data.id,d.toFixed(2),cutCount);
  }catch(e){console.error("overnight_failed",String(e.message).slice(0,220));try{await save({state:"failed",failure:String(e.message).slice(0,200)})}catch{}}finally{if(locked)releaseCommercialSlot();if(dir)await rm(dir,{recursive:true,force:true});}
 }
 
@@ -108,16 +110,15 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
    for(const row of q.data||[]){
     if(shouldStop())return;
     if(!/^c[12]-[0-9]{2}$/.test(row.id))continue;
-    let mod;try{if(row.autonomous_plan&&PILOT_IDS.includes(row.id)){if(row.autonomous_audit?.pass!==true)throw Error("Autonomous plan lacks passing audit");mod=compileCinema(row.autonomous_plan,row.script)}else mod=await import("./vmv-overnight-"+row.id+".mjs")}catch(e){if(e.code==="ERR_MODULE_NOT_FOUND"&&String(e.message).includes("vmv-overnight-"+row.id+".mjs"))continue;await sb.from("overnight_queue_v1").update({state:"failed",failure:"Scene module import failed",updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared");continue}
+    let mod;try{if(row.autonomous_plan){if(row.autonomous_audit?.revision!==REVISION_2D||!PILOT_2D.includes(row.id))continue;if(row.autonomous_audit?.pass!==true)throw Error("2D plan lacks passing audit");mod=compile2D(row.autonomous_plan,row.script)}else mod=await import("./vmv-overnight-"+row.id+".mjs")}catch(e){if(e.code==="ERR_MODULE_NOT_FOUND"&&String(e.message).includes("vmv-overnight-"+row.id+".mjs"))continue;await sb.from("overnight_queue_v1").update({state:"failed",failure:"Scene module import failed",updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared");continue}
     try{await renderJob(sb,row,mod,{tryCommercialSlot,releaseCommercialSlot});}catch(e){await sb.from("overnight_queue_v1").update({state:"failed",failure:String(e.message).slice(0,200),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","prepared")}
     didWork=true;break;
    }
-   if(!didWork&&!shouldStop()&&process.env.VMV_AUTONOMOUS_DIRECTOR==="pilot-v4"){
-    const stale=await sb.from("overnight_queue_v1").update({state:"failed",failure:"V4 interrupted: recover from durable scene checkpoints and receipts",updated_at:new Date().toISOString()}).in("id",PILOT_IDS).eq("state","working").eq("progress->>phase","autonomous-director").lt("updated_at",new Date(Date.now()-30*60000).toISOString());
-    if(stale.error)throw Error("Pilot recovery check failed");
-    const active=await sb.from("overnight_queue_v1").select("id").in("state",["working","prepared"]).limit(1);
+   // 2D only. Preserve old experimental jobs and receipts, never resume spatial revisions.
+   if(!didWork&&!shouldStop()){
+    const active=await sb.from("overnight_queue_v1").select("id").eq("state","working").limit(1);
     if(active.error)throw Error("Queue activity check failed");
-    if(!active.data?.length) {didWork=await prepareAutonomousV4(sb,shouldStop);}
+    if(!active.data?.length)didWork=await prepare2D(sb,{shouldStop,tryCommercialSlot,releaseCommercialSlot});
    }
    await pause(didWork?1000:15000);
   }catch(e){console.error("overnight_queue_error",String(e.message).slice(0,160));await pause(30000)}
