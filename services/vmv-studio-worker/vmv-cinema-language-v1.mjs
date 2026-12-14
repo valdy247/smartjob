@@ -27,7 +27,7 @@ export function validateScene(s){
  if(!Array.isArray(s.objects)||s.objects.length<4||s.objects.length>48)fail("objects");
  s.objects.forEach(checkObject);
  if(s.objects.reduce((a,o)=>a+(o.repeat??1),0)>160)fail("object count");
- if(!s.objects.some(o=>Math.abs(o.dx??0)+Math.abs(o.dy??0)+Math.abs(o.turn??0)+Math.abs(o.pulse??0)>0||["person","earth","pump","bacterium","clock","human_chain","human_signal","pipe_cutaway","water_tank","digester","water_filter","power_station","tap","planet_chain"].includes(o.type)))fail("no animated object");
+ if(!s.spatialRig&&!s.objects.some(o=>Math.abs(o.dx??0)+Math.abs(o.dy??0)+Math.abs(o.turn??0)+Math.abs(o.pulse??0)>0||["person","earth","pump","bacterium","clock","human_chain","human_signal","pipe_cutaway","water_tank","digester","water_filter","power_station","tap","planet_chain"].includes(o.type)))fail("no animated object");
  return s;
 }
 export function validatePlan(plan,script){
