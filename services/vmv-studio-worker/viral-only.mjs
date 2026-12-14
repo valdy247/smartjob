@@ -51,6 +51,10 @@ if(process.env.VMV_INFLUENCER_PILOT==="incentives-pair-001"){
  const {runInfluencerPilot}=await import("./vmv-influencer-pilot.mjs");
  void runInfluencerPilot({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("influencer_pilot_unavailable"));
 }else if(process.env.VMV_LIPSYNC_COUPLE_PILOT==="approved-comedy-v4-20261213")void runStudioBatch();
+if(process.env.VMV_ENGINE_LAB==="motion-lab-001"){
+ const {runEngineLab}=await import("./vmv-engine-lab-runner.mjs");
+ void runEngineLab({tryCommercialSlot,releaseCommercialSlot}).catch(()=>console.error("engine_lab_unavailable"));
+}
 if(enabled)void loop();
 for(const sig of ["SIGTERM","SIGINT"])process.on(sig,()=>{stopping=true;server.close();});
 console.log("viral_dedicated_started",{business:false,polling:enabled});
