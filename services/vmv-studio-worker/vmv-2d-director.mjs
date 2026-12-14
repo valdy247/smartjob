@@ -9,7 +9,7 @@ import sharp from "sharp";
 import {frame as referenceFrame} from "./vmv-documentary-fullscreen.mjs";
 import {REVISION,sceneSchema2D,guide2D,beats2D,normalize2D,validate2D,render2D,compile2D} from "./vmv-2d-scene.mjs";
 // Owner-requested single-video priority: fresh revision of the water documentary.
-export const PILOT_2D=Object.freeze(["c1-26"]);
+import {DYNAMIC_PREFIX,DYNAMIC_REVISION,isDynamicRow,readDirectorConfig,directorPrompt} from "./vmv-director-config.mjs";
 const singleSchema=JSON.parse(JSON.stringify(sceneSchema2D));
 singleSchema.properties.layers.minItems=5;singleSchema.properties.layers.maxItems=14;
 singleSchema.properties.layers.items.properties.kind.enum=["vector"];
@@ -17,7 +17,7 @@ singleSchema.properties.layers.items.properties.parts.minItems=1;
 singleSchema.properties.layers.items.properties.parts.maxItems=20;
 singleSchema.properties.layers.items.properties.hands.maxItems=0;
 const MODEL="gpt-5.4-mini-2026-03-17";
-const RETRY="2D bounded-response recovery";
+
 const caps=(schema,attempt)=>schema?(attempt?18000:12000):(attempt?3000:1800);
 const exec=promisify(execFile),W=180,H=320;
 async function raster(dir,svg){
@@ -62,14 +62,13 @@ function normalizeAudit(a){if(typeof a?.pass!=="boolean"||!Number.isInteger(a.sc
 export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,releaseCommercialSlot}){
  const table=()=>sb.from("overnight_queue_v1");
  // Only the owner-selected water documentary in this validation batch. A failed pilot stops the batch rather than producing more bad videos.
- const q=await table().select("id,title,script,state,position,attempts,failure,autonomous_audit").in("id",PILOT_2D).order("position");
+ const q=await table().select("id,title,script,state,position,attempts,failure,autonomous_audit,source_note").eq("state","pending").eq("format","short").like("source_note",DYNAMIC_PREFIX+"%").order("position").limit(1);
  if(q.error)throw Error("2D queue read failed");
  const rows=q.data||[];
- if(rows.some(r=>r.state==="working"||r.state==="prepared"||r.state==="failed"&&r.autonomous_audit?.revision===REVISION&&r.failure!==RETRY))return false;
- const row=rows.find(r=>(r.state==="pending"||r.state==="failed"&&r.failure===RETRY&&Object.values(r.autonomous_audit?.receipts||{}).every(x=>["completed","incomplete","terminal"].includes(x.status)))&&typeof r.script==="string"&&r.script.trim());
+ const row=rows.find(r=>isDynamicRow(r)&&r.state==="pending");
  if(!row||shouldStop()||!tryCommercialSlot())return false;
- let dir,claimed=false;
- const plan={revision:REVISION,mode:"single-shot",scenes:[]},audit={revision:REVISION,pass:false,model:MODEL,receipts:{},sceneAudits:[],...(row.state==="failed"?{priorAttempt:row.autonomous_audit,recovery:RETRY}:{})};
+ let dir,claimed=false,config;
+ const plan={revision:REVISION,dynamicRevision:DYNAMIC_REVISION,scenes:[]},audit={revision:REVISION,dynamicRevision:DYNAMIC_REVISION,pass:false,model:MODEL,receipts:{},sceneAudits:[]};
  let beats=[];
  const save=async fields=>{const r=await table().update({...fields,updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("2D checkpoint write failed");};
  const progress=(i,stage)=>({phase:"autonomous-2d",revision:REVISION,completed:plan.scenes.length,scene:i+1,total:beats.length,stage});
@@ -94,19 +93,20 @@ export async function prepare2D(sb,{shouldStop=()=>false,tryCommercialSlot,relea
   throw Error("2D response recovery exhausted");
  };
  try{
-  const exact=row.script.trim().replace(/\s+/g," ");if(exact.length>220||exact.split(" ").length>30)throw Error("Single-shot narration too long");beats=[exact];
-  const claim=await table().update({state:"working",failure:null,autonomous_plan:plan,autonomous_audit:audit,progress:progress(0,"start"),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state",row.state).select("id");
+  
+  const claim=await table().update({state:"working",failure:null,autonomous_plan:plan,autonomous_audit:audit,progress:{phase:"autonomous-2d",stage:"start"},updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","pending").eq("source_note",row.source_note).select("id");
   if(claim.error)throw Error("2D claim failed");if(claim.data?.length!==1)return false;claimed=true;
+  config=readDirectorConfig(row);const exact=row.script.trim().replace(/\s+/g," ");if(!exact||exact.length>4000)throw Error("Invalid script length");if(config.mode==="single-shot"){if(exact.length>220||exact.split(" ").length<4||exact.split(" ").length>30)throw Error("Single-shot narration length");beats=[exact];plan.mode="single-shot";}else{beats=beats2D(exact);plan.mode="documentary";}audit.config=config;await save({autonomous_plan:plan,autonomous_audit:audit,progress:progress(0,"start")});
   dir=await mkdtemp(path.join(tmpdir(),"vmv-2d-director-"));sharp.cache(false);sharp.concurrency(1);
   const ref=await sheet(await Promise.all([]).then(async()=>{const a=[];for(const key of ["ocean:0","cut:0","collect:0"])a.push(await raster(dir,referenceFrame(key,.55)));return a;}));
   for(let i=0;i<beats.length;i++){
    if(shouldStop())throw Error("2D stopped at checkpoint; no automatic paid retry");
    const previous=plan.scenes.at(-1);let feedback="",accepted=null,review=null,priorRaw=null;
    for(let attempt=0;attempt<2;attempt++){
-    const prompt=guide2D.split("Use wide shots")[0]+"\\nOVERRIDES: Use fresh warm terracotta, cream, forest green and amber artwork, not prior water documentary geometry, not stock props. Every layer kind is vector with at least one nonempty path; hands []. One 7–10 second opening shot, but a genuinely continuous two-zone animated world, like a camera following a cutaway through a wall. The WHOLE narrated question asks whether human waste can generate electricity. The previous attempt failed because it depicted only a toilet and pipes without electricity. Mandatory cause and effect: (1) a recognizable side-view toilet in a tiled bathroom and a small brown residue moving down a curved drain, (2) a closed industrial digester where the residue enters and gas bubbles rise, (3) a separate narrow GAS pipe from the top of the digester to an enclosed generator, with moving flywheel and a visible electrical cable to a lamp that turns from dark to golden at the end. The waste itself does NOT enter the electrical generator. All three must be visibly recognizable, physically connected and sufficiently large at the relevant camera time. Use a horizontal world around x=0..1100, y=0..960; camera starts centered around (220,440), travels toward (820,440) at z about 1 by t=.72, then holds to reveal generator and lamp. Layout bathroom on left, digester in middle, generator and lamp on right, connect drain then gas tube then electrical cable. Render distinct objects with multiple drawn parts and shadows, color contrast and depth. Animate independent waste slug, rising gas bubbles, rotating generator flywheel and lamp glow appearing at the end. Use 10–14 vector layers, typically 3–10 paths per layer; all layers require at least one path and 2–6 keys, exactly t=0 and 1 endpoints. Use purposeful camera, no large empty areas. No text, labels, arrows as substitutes, logos, or reused art. Follow can be empty; explicitly keyframe camera centers. Reference image is for craft only, not composition.\\nTitle: "+row.title+"\\nExact narration: "+beats[i]+"\\n"+(feedback?"Repair the actual issues: "+feedback+"\\nPrior design: "+JSON.stringify(priorRaw).slice(0,18000):"");
+    const prompt=directorPrompt(config,beats[i],i,beats.length,desc(previous),beats[i+1])+ "\nCanvas 540x960, camera center (270,440), leave bottom 130 for subtitles. Draw 5–14 vector layers, 1–20 paths each, using supported path commands M L H V C Q A Z and six-digit hex colors. Camera keys x/y,z; layer keys x/y/s/a/opacity; 2–6 keys each. Keep IDs short and exact. Ref image for craftsmanship only, not colors or composition.\n"+(feedback?"Repair these concrete issues: "+feedback+"\nPrior design: "+JSON.stringify(priorRaw).slice(0,18000):"");
     const proposed=await request(i,attempt?"repair":"design",[{type:"input_text",text:prompt},ref],singleSchema);priorRaw=proposed;
     let raw,visual;try{raw=normalize2D(proposed);visual=await preview(dir,raw,previous);}catch(e){feedback=String(e.message).slice(0,1000);continue;}
-    review=normalizeAudit(await request(i,attempt?"reaudit":"audit",[{type:"input_text",text:auditPrompt+"\nFive frames show a continuous opening shot. Specifically verify visible toilet/drain, residue reaching a closed digester, gas reaching generator and lamp lighting; judge across the complete sequence, not all objects in every frame. A pipe alone is not sufficient.\nExact beat: "+beats[i]+"\nPrevious: "+desc(previous)},visual,ref]));
+    review=normalizeAudit(await request(i,attempt?"reaudit":"audit",[{type:"input_text",text:auditPrompt+"\nReview five frames over the whole shot. The requested art direction is "+config.artDirection+". Judge the exact beat and scene instructions, not the palette of the reference. Overall context: "+config.instructions+"\nScene-specific: "+(config.sceneNotes[i]||"")+"\nExact beat: "+beats[i]+"\nPrevious: "+desc(previous)},visual,ref]));
     audit.lastReview=review;await save({autonomous_audit:audit,progress:progress(i,attempt?"reaudit-received":"audit-received")});if(review.pass){accepted=raw;break;}feedback=JSON.stringify(review).slice(0,1500);
    }
    if(!accepted)throw Error("2D shot "+(i+1)+" rejected: "+(feedback||review?.summary||"Unknown issue").slice(0,170));
