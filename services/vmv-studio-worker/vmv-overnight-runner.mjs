@@ -13,7 +13,10 @@ import {PILOT_IDS} from "./vmv-autonomous-director-v1.mjs";
 import {lowMemoryVisualAudit} from "./vmv-autonomous-director-v4.mjs";
 import {prepare2D,PILOT_2D} from "./vmv-2d-director.mjs";
 import {compile2D,REVISION as REVISION_2D} from "./vmv-2d-scene.mjs";
+import {BRIAN_C,wordsFromAlignment} from "./directed-render.mjs";
+import {speechTimeline} from "./speech-timeline.mjs";
 const FPS=30;
+const WATER_FINAL="c1-24",WATER_MARK="water-brian-final-authorized-v1",WATER_SOURCE="690ea07d-b549-48cb-b8e0-a2c1d913e2fb";
 const normalize=s=>s.trim().replace(/\s+/g," ");
 const run=async(cmd,args,timeout=180000)=>(await promisify(execFile)(cmd,args,{timeout,maxBuffer:1024*1024})).stdout;
 const dur=async f=>Number((await run("ffprobe",["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",f])).trim());
@@ -40,9 +43,10 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  const VERSION=row.id,EXACT=normalize(row.script),frame=module.frame,SHOTS=module.plan(row.script),boundedChain=tableName==="overnight_queue_v1"&&row.id==="c1-14"&&row.autonomous_audit?.spatialRevision==="v5-chain";
  if(!Array.isArray(SHOTS)||!SHOTS.length||SHOTS.some(x=>!Array.isArray(x)||typeof x[0]!=="string"||typeof x[1]!=="string"||!x[1].trim()))throw Error("Invalid director plan");
  const table=()=>sb.from(tableName);
+ const finalVoice=tableName==="overnight_queue_v1"&&row.id===WATER_FINAL&&row.state==="failed"&&row.failure===WATER_MARK;
  const waterRecovery=tableName==="overnight_queue_v1"&&row.id==="c1-23"&&row.state==="failed"&&row.failure==="water-drink-camera-v2-ready";
- const claimBase=table().update({state:"working",failure:null,attempts:row.attempts+1,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state",waterRecovery?"failed":"prepared");
- const claim=await (waterRecovery?claimBase.eq("failure","water-drink-camera-v2-ready"):claimBase).select("id");
+ const claimBase=table().update({state:"working",failure:null,attempts:row.attempts+1,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state",waterRecovery||finalVoice?"failed":"prepared");
+ const claim=await (finalVoice?claimBase.eq("failure",WATER_MARK):waterRecovery?claimBase.eq("failure","water-drink-camera-v2-ready"):claimBase).select("id");
  if(claim.error)throw Error("Claim failed");if(claim.data?.length!==1)return;
  let dir,locked=false;
  async function save(fields){const {plan,...rest}=fields;const r=await table().update({...rest,...(plan?{progress:plan}:{}),updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("State write failed")}
@@ -51,8 +55,29 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  if(boundedChain||row.autonomous_audit?.revision===REVISION_2D)await lock();
  validate(SHOTS,EXACT,frame);const visualReport=boundedChain?await lowMemoryVisualAudit(frame,SHOTS.map(x=>x[0])):await visualAudit(frame,SHOTS.map(x=>x[0]),sharp);await save({plan:{phase:"voice",total:SHOTS.length}});if(!locked)await lock();
  dir=await mkdtemp(path.join(tmpdir(),"vmv-overnight-"));sharp.concurrency(1);sharp.cache(false);
- const python="/opt/vmv-tts/bin/python",modelDir=path.join(tmpdir(),"vmv-piper-preview"),model=path.join(modelDir,"es_ES-sharvard-medium.onnx");await mkdir(modelDir,{recursive:true});try{await stat(model);await stat(model+".json")}catch{await run(python,["-m","piper_tts.download_voices","--data-dir",modelDir,"es_ES-sharvard-medium"],150000)}
+ const python="/opt/vmv-tts/bin/python",modelDir=path.join(tmpdir(),"vmv-piper-preview"),model=path.join(modelDir,"es_ES-sharvard-medium.onnx");if(!finalVoice){await mkdir(modelDir,{recursive:true});try{await stat(model);await stat(model+".json")}catch{await run(python,["-m","piper_tts.download_voices","--data-dir",modelDir,"es_ES-sharvard-medium"],150000)}}
  const audio=[],plans=[],cues=[];let clock=0;
+ const voiceName=finalVoice?"elevenlabs-brian-c":"piper-preview";
+ let voiceReceipt=null;
+ if(finalVoice){
+  const original=await sb.from("videos").select("id,status,metadata").eq("id",WATER_SOURCE).single();
+  if(original.error||original.data?.status!=="ready"||original.data.metadata?.exactScript!==EXACT||original.data.metadata?.engineVersion!=="c1-23")throw Error("Approved water source mismatch");
+  if(!process.env.ELEVENLABS_API_KEY||EXACT.length>1800)throw Error("Voice prerequisite");
+  voiceReceipt={provider:"ElevenLabs",model:"eleven_multilingual_v2",voiceId:BRIAN_C,characters:EXACT.length,state:"reserved",at:new Date().toISOString()};
+  await save({autonomous_audit:{voiceReceipt,sourceVideoId:WATER_SOURCE,ownerVisualApproval:true}});
+  const response=await fetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:EXACT,model_id:"eleven_multilingual_v2",language_code:"es"}),signal:AbortSignal.timeout(120000)});
+  if(!response.ok)throw Error("ElevenLabs HTTP "+response.status);
+  const data=await response.json();if(typeof data.audio_base64!=="string"||data.audio_base64.length>8000000)throw Error("Invalid Brian audio");
+  const raw=path.join(dir,"brian.mp3"),wav=path.join(dir,"brian.wav"),bytes=Buffer.from(data.audio_base64,"base64");if(bytes.length<1000)throw Error("Incomplete Brian audio");await writeFile(raw,bytes);
+  const d=await dur(raw);if(!Number.isFinite(d)||d<20||d>150)throw Error("Brian duration");
+  const words=wordsFromAlignment(data.alignment,EXACT,d),timeline=speechTimeline(SHOTS.map(s=>({speech:s[1]})),d,data.alignment);
+  if(words.map(w=>w.word).join(" ")!==EXACT)throw Error("Brian exact alignment");
+  clock=Math.ceil(d*FPS)/FPS;let previous=0;
+  for(let i=0;i<SHOTS.length;i++){const end=i===SHOTS.length-1?Math.round(clock*FPS):Math.round(timeline.segments[i].end*FPS);if(end<=previous)throw Error("Brian shot duration");plans.push({key:SHOTS[i][0],count:end-previous,duration:(end-previous)/FPS,start:previous/FPS});previous=end;}
+  for(let i=0;i<words.length;i+=5){const batch=words.slice(i,i+5);cues.push({start:batch[0].start,end:Math.min(clock,words[i+5]?.start??batch.at(-1).end),text:batch.map(w=>w.word).join(" ")});}
+  await run("ffmpeg",["-y","-v","error","-i",raw,"-af","apad","-t",String(clock),"-ar","24000","-ac","1","-c:a","pcm_s16le",wav]);audio.push(wav);
+  voiceReceipt={...voiceReceipt,state:"completed",duration:d,at:new Date().toISOString()};await save({autonomous_audit:{voiceReceipt,sourceVideoId:WATER_SOURCE,ownerVisualApproval:true}});
+ }else{
  // Each clause is synthesized in full; numeric formatting is expanded only for speech.
  for(let i=0;i<SHOTS.length;i++){const [key,words]=SHOTS[i],raw=path.join(dir,i+"-raw.wav"),wav=path.join(dir,i+".wav");
   await run(python,["-m","piper_tts","-m",model,"-f",raw,"--speaker","0","--",speech(words)],60000);
@@ -61,8 +86,9 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
   const gs=groups(words),wordCount=words.split(/\s+/).length;let k=0;for(const g of gs){const next=k+g.split(/\s+/).length;cues.push({start:clock+d*k/wordCount,end:clock+(next===wordCount?total:d*next/wordCount),text:g});k=next}
   plans.push({key,count,duration:total,start:clock});clock+=total;
  }
+ }
  if(cues.map(x=>x.text).join(" ")!==EXACT)throw Error("Subtitle integrity");
- await save({plan:{phase:"render",completed:0,total:SHOTS.length,shots:plans.map((x,i)=>({key:x.key,duration:x.duration,text:SHOTS[i][1]})),duration:clock,voice:"piper-preview"}});
+ await save({plan:{phase:"render",completed:0,total:SHOTS.length,shots:plans.map((x,i)=>({key:x.key,duration:x.duration,text:SHOTS[i][1]})),duration:clock,voice:voiceName}});
  const list=path.join(dir,"audio.txt"),audioFile=path.join(dir,"all.wav"),ass=path.join(dir,"captions.ass"),out=path.join(dir,"final.mp4");
  await writeFile(list,audio.map(f=>"file '"+f+"'").join("\n"));await run("ffmpeg",["-y","-v","error","-f","concat","-safe","0","-i",list,"-c","copy",audioFile]);
  await writeFile(ass,assHeader+cues.map(c=>"Dialogue: 0,"+stamp(c.start)+","+stamp(c.end)+",Caption,,0,0,0,,"+c.text).join("\n"));
@@ -94,7 +120,7 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  await save({plan:{phase:"verify",completed:plans.length,total:plans.length,duration:clock}});const d=await dur(out),streams=JSON.parse(await run("ffprobe",["-v","error","-show_streams","-of","json",out])).streams,v=streams.find(x=>x.codec_type==="video"),a=streams.find(x=>x.codec_type==="audio");if(!v||!a||v.width!==720||v.height!==1280||Math.abs(d-clock)>.15||Math.abs(Number(v.duration)-Number(a.duration))>.2)throw Error("Final audiovisual validation");
  const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("File size");
  const id=randomUUID(),sha=createHash("sha256").update(bytes).digest("hex"),media=sb.storage.from("vmv-viral-media");const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("Upload failed");
- const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title+(tableName==="creative_room_jobs"?" — Sala creativa":row.autonomous_audit?.revision===REVISION_2D?" — Documental 2D":row.autonomous_audit?.version===4?" — Director V4":row.autonomous_plan?" — Director V3":""),p_caption:"Guion íntegro; animación procedural propia; revisión privada, cifras del guion sin nueva verificación.",p_metadata:{category:tableName==="creative_room_jobs"?"VMV Creative Room":"VMV Narrative Lab",...(tableName==="creative_room_jobs"?{creativeRoomIdeaId:row.id}:{}),duration:d,width:720,height:1280,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:EXACT,shotCount:cutCount,maxShotDuration:maxShot,directorMode:row.autonomous_audit?.revision===REVISION_2D?REVISION_2D:row.autonomous_audit?.version===4?"autonomous-scene-v4":row.autonomous_plan?"autonomous-pilot-v1":"overnight-supervised",...(row.autonomous_plan?{aiVisualReview:row.autonomous_audit,...(row.autonomous_audit?.revision===REVISION_2D?{}:{aiCostReserveMaxMicros:row.autonomous_audit?.version===4?1440000:1000000})}:{}),cameraEngine:row.autonomous_audit?.revision===REVISION_2D?"keyframed-layer-follow-2d":"multidirectional-route-v2",visualReport,fps:FPS,captionTiming:"phrase-duration-weighted",engineVersion:VERSION,requiresHumanReview:true,gptPlanDraft:{excluded:true},...(row.autonomous_plan?{}:{costEstimateMicros:0})},p_download_key:randomUUID()+randomUUID()});if(reg.error)throw Error("Register failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await save({state:"review",video_id:reg.data.id,plan:{phase:"ready",completed:plans.length,total:plans.length,duration:d,shotCount:cutCount,maxShotDuration:maxShot,voice:"piper-preview",narrationIntegrity:true}});console.log("overnight_ready",reg.data.id,d.toFixed(2),cutCount);
+ const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title+(tableName==="creative_room_jobs"?" — Sala creativa":row.autonomous_audit?.revision===REVISION_2D?" — Documental 2D":row.autonomous_audit?.version===4?" — Director V4":row.autonomous_plan?" — Director V3":""),p_caption:"Guion íntegro; animación procedural propia; revisión privada, cifras del guion sin nueva verificación.",p_metadata:{category:tableName==="creative_room_jobs"?"VMV Creative Room":"VMV Narrative Lab",...(tableName==="creative_room_jobs"?{creativeRoomIdeaId:row.id}:{}),duration:d,width:720,height:1280,voiceProvider:finalVoice?"elevenlabs":"piper-preview",voiceModel:finalVoice?"eleven_multilingual_v2":"es_ES-sharvard-medium",...(finalVoice?{voiceId:BRIAN_C,sourceVideoId:WATER_SOURCE,readyForMuse:true,tags:["Ready for Muse"],ownerVisualApproval:true,voiceReceipt}:{}),exactScript:EXACT,shotCount:cutCount,maxShotDuration:maxShot,directorMode:row.autonomous_audit?.revision===REVISION_2D?REVISION_2D:row.autonomous_audit?.version===4?"autonomous-scene-v4":row.autonomous_plan?"autonomous-pilot-v1":"overnight-supervised",...(row.autonomous_plan?{aiVisualReview:row.autonomous_audit,...(row.autonomous_audit?.revision===REVISION_2D?{}:{aiCostReserveMaxMicros:row.autonomous_audit?.version===4?1440000:1000000})}:{}),cameraEngine:row.autonomous_audit?.revision===REVISION_2D?"keyframed-layer-follow-2d":"multidirectional-route-v2",visualReport,fps:FPS,captionTiming:finalVoice?"elevenlabs-word-alignment":"phrase-duration-weighted",engineVersion:VERSION,requiresHumanReview:true,gptPlanDraft:{excluded:true},...(row.autonomous_plan||finalVoice?{}:{costEstimateMicros:0})},p_download_key:randomUUID()+randomUUID()});if(reg.error)throw Error("Register failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await save({state:"review",video_id:reg.data.id,plan:{phase:"ready",completed:plans.length,total:plans.length,duration:d,shotCount:cutCount,maxShotDuration:maxShot,voice:voiceName,narrationIntegrity:true}});console.log("overnight_ready",reg.data.id,d.toFixed(2),cutCount);
  }catch(e){console.error("overnight_failed",String(e.message).slice(0,220));try{await save({state:"failed",failure:String(e.message).slice(0,200)})}catch{}}finally{if(locked)releaseCommercialSlot();if(dir)await rm(dir,{recursive:true,force:true});}
 }
 
@@ -106,6 +132,9 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  while(!shouldStop()){
   try{
+   const final=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,failure,autonomous_plan,autonomous_audit").eq("id",WATER_FINAL).eq("state","failed").eq("failure",WATER_MARK).limit(1);
+   if(final.error)throw Error("Final voice queue read failed");
+   if(final.data?.length){const mod=await import("./vmv-overnight-c1-23.mjs");await renderJob(sb,final.data[0],mod,{tryCommercialSlot,releaseCommercialSlot});continue;}
    const recovery=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,failure,autonomous_plan,autonomous_audit").eq("id","c1-23").eq("state","failed").eq("failure","water-drink-camera-v2-ready").limit(1);
    if(recovery.error)throw Error("Water recovery read failed");
    if(recovery.data?.length){const row=recovery.data[0];const mod=await import("./vmv-overnight-c1-23.mjs");await renderJob(sb,row,mod,{tryCommercialSlot,releaseCommercialSlot});continue;}
