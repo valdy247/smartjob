@@ -21,7 +21,7 @@ function validArgs(a,keys){return a&&typeof a==="object"&&!Array.isArray(a)&&Obj
 async function ready(ctx,id){if(!uuid(id))throw Error("Invalid video ID");const r=await ctx.db("videos?id=eq."+id+"&status=eq.ready&select=id,topic,created_at,media_path,metadata&limit=1");if(!r?.[0]||r[0].media_path!==id+".mp4")throw Error("MP4 not available");return r[0];}
 async function signed(ctx,v){const r=await fetch(DB+"/storage/v1/object/sign/"+BUCKET+"/"+encodeURIComponent(v.media_path),{method:"POST",headers:{...ctx.dbHeaders(),"Content-Type":"application/json"},body:JSON.stringify({expiresIn:900}),signal:AbortSignal.timeout(15000),redirect:"error"});if(!r.ok)throw Error("Download signing failed");const a=await r.json();if(typeof a.signedURL!=="string")throw Error("Invalid download response");const u=new URL(a.signedURL.startsWith("/object/")?"/storage/v1"+a.signedURL:a.signedURL,DB);if(u.origin!==DB||u.pathname!=="/storage/v1/object/sign/"+BUCKET+"/"+v.media_path||!u.searchParams.has("token"))throw Error("Invalid signed download");return u.href;}
 async function receipts(ctx,ids){if(!ids.length)return [];return ctx.db("muse_publication_receipts?video_id=in.("+ids.join(",")+")&select=video_id,network,external_post_id,reported_at");}
-function describe(v,r){const p=r.filter(x=>x.video_id===v.id);return {id:v.id,title:v.topic,created_at:v.created_at,status:"ready",duration:v.metadata?.duration??null,requires_human_review:v.metadata?.requiresHumanReview===true,approval_required_for_each_publication:true,facebook:p.find(x=>x.network==="facebook")||{status:"unknown"},instagram:p.find(x=>x.network==="instagram")||{status:"unknown"}};}
+function describe(v,r){const p=r.filter(x=>x.video_id===v.id);return {id:v.id,title:v.topic,created_at:v.created_at,status:"ready",duration:v.metadata?.duration??null,requires_human_review:v.metadata?.requiresHumanReview===true,approval_required_for_each_publication:true,facebook:p.some(x=>x.network==="facebook")?{status:"reported_published",...p.find(x=>x.network==="facebook")}:{status:"unknown"},instagram:p.some(x=>x.network==="instagram")?{status:"reported_published",...p.find(x=>x.network==="instagram")}:{status:"unknown"}};}
 async function call(ctx,name,a){
  if(name==="list_videos"){
   if(!validArgs(a,["limit","offset"]))throw Error("Invalid arguments");const n=a.limit??30,o=a.offset??0;if(!Number.isInteger(n)||n<1||n>50||!Number.isInteger(o)||o<0||o>10000)throw Error("Invalid pagination");
@@ -71,3 +71,32 @@ export function createMuseBridge(ctx,verifyOwner){return async(req,res)=>{
  json(res,200,{jsonrpc:"2.0",id:d.id,result});return true;
  }catch{if(!res.headersSent)json(res,500,{error:"muse_gallery_unavailable"});return true;}
 };}
+
+if(process.argv.includes("--self-test")){
+ const {Readable}=await import("node:stream");
+ const id="82d108b2-1fcc-4144-bb73-9ee2db453355",testKey="vmvmuse_"+randomBytes(32).toString("base64url");let receipts=[],access={key_hash:sha(testKey),expires_at:new Date(Date.now()+60000).toISOString()};
+ const ctx={dbHeaders:()=>({}),db:async(query,method,data)=>{
+  if(query.startsWith("muse_gallery_access")){if(method==="PATCH")access={...access,...data};return [access]}
+  if(query.startsWith("muse_publication_receipts")){if(method==="POST")receipts.push(data);return receipts;}
+  if(query.startsWith("videos?"))return [{id,topic:"Test video",created_at:"2026-01-01",media_path:id+".mp4",metadata:{requiresHumanReview:true}}];
+  throw Error("Unexpected database call");
+ }};
+ const handle=createMuseBridge(ctx,async s=>s==="test-owner-only");
+ async function request(url,method,headers,payload){const req=Readable.from([Buffer.from(payload??"")]);Object.assign(req,{url,method,headers,socket:{remoteAddress:"test"}});let code,content="";const res={writeHead(c){code=c},end(b){content=b||""},get headersSent(){return code!==undefined}};await handle(req,res);return {code,content}}
+ const rpc=(method,params,key=testKey)=>request("/muse/mcp","POST",{authorization:"Bearer "+key},JSON.stringify({jsonrpc:"2.0",id:1,method,params}));
+ const denied=await rpc("tools/list",{},"bad");
+ if(denied.code!==401)throw Error("Unauthorized MCP accepted");
+ const init=JSON.parse((await rpc("initialize",{protocolVersion:"2025-06-18"})).content);
+ if(init.result.serverInfo.name!=="vmv-viral-muse-gallery")throw Error("Initialize failed");
+ const listed=JSON.parse((await rpc("tools/list",{})).content);
+ if(listed.result.tools.map(x=>x.name).join(",")!=="list_videos,get_video,mark_published")throw Error("Tool scope mismatch");
+ const result=JSON.parse((await rpc("tools/call",{name:"list_videos",arguments:{}})).content);
+ if(result.result.structuredContent.videos[0].facebook.status!=="unknown")throw Error("Publication status mismatch");
+ const noConfirm=JSON.parse((await rpc("tools/call",{name:"mark_published",arguments:{id,network:"facebook",external_post_id:"demo",confirmed:false}})).content);
+ if(!noConfirm.result.isError||receipts.length)throw Error("Invalid receipt accepted");
+ const report=JSON.parse((await rpc("tools/call",{name:"mark_published",arguments:{id,network:"facebook",external_post_id:"demo",confirmed:true}})).content);
+ if(report.result.structuredContent.status!=="reported_published"||receipts.length!==1)throw Error("Receipt failed");
+ const revoke=await request("/muse/connect","POST",{origin:ROOT},"owner_token=test-owner-only&action=revoke");
+ if(revoke.code!==200||(await rpc("tools/list",{})).code!==401)throw Error("Revocation failed");
+ console.log("Muse MCP access, tool scope, receipt and revocation self-test passed");
+}
