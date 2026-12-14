@@ -8,7 +8,7 @@ import path from "node:path";
 import sharp from "sharp";
 import {compile,ACTIONS,EVIDENCE,BODIES,COLORS,CAMERAS} from "./vmv-narrative-contract.mjs";
 import {narrativeFrame} from "./vmv-narrative-renderer.mjs";
-const ID="hair-journey-002",CAP=0,MAX=3600,FPS=24,WIDTH=720,HEIGHT=1280;
+const ID=process.env.VMV_NARRATIVE_PILOT,REVISION=ID==="hair-journey-002",CAP=REVISION?0:50000,MAX=3600,FPS=24,WIDTH=720,HEIGHT=1280;
 const str={type:"string"},en=values=>({type:"string",enum:values}),obj=properties=>({type:"object",properties,required:Object.keys(properties),additionalProperties:false});
 const schema=obj({title:str,scenes:{type:"array",items:obj({action:en(Object.keys(ACTIONS)),location:en([...new Set(Object.values(ACTIONS).flatMap(a=>a.locations))]),body:en(BODIES),color:en(COLORS),camera:en(CAMERAS),narration:str})}});
 const instructions="You are the director of a Spanish educational short. Create a compelling original 110–190 spoken word narrative answering where discarded barbershop hair goes, starting with a strong question and ending with an interesting alternative. Follow the actual catalog state transitions, no invented capabilities. Use 9–12 scenes and 7–42 words in each. Show one plausible municipal waste route, not universal. Mention possible transfer station, compaction and cover, resistant keratin and slow variable degradation; no invented duration or numerical claims. Alternative use means SEPARATELY collected hair, not material recovered from the landfill. Use only given evidence. Same adult barber appearance across shop scenes. Pick framing and appropriate locations for each action. Make narration natural, not lists. Do not describe exact scientific mechanisms beyond provided evidence. Output schema only.";
@@ -32,7 +32,7 @@ async function renderScene(s,dir){
  return mp4;
 }
 export async function runNarrativePilot({tryCommercialSlot,releaseCommercialSlot}){
- if(process.env.VMV_NARRATIVE_PILOT!==ID)return;
+ if(!["hair-journey-001","hair-journey-002"].includes(ID)||(!REVISION&&!process.env.OPENAI_API_KEY))return;
  const pair=[[process.env.VMV_SUPABASE_URL,process.env.VMV_SUPABASE_SECRET_KEY],[process.env.SUPABASE_URL,process.env.SUPABASE_SECRET_KEY]].find(([u,k])=>u&&k&&new URL(u).hostname==="sxwxxnkjvtrscslcpudy.supabase.co");
  if(!pair)throw Error("Narrative storage unavailable");
  const sb=createClient(...pair,{db:{schema:"vmv_viral"}}),table=()=>sb.from("influencer_narrative_v1");
@@ -42,10 +42,25 @@ export async function runNarrativePilot({tryCommercialSlot,releaseCommercialSlot
  try{
   // Preserve the agent-authored original plan, not a handcrafted replacement.
   // A visual revision needs zero additional text-model calls.
-  const prior=await table().select("plan,video_id").eq("id","hair-journey-001").eq("state","review").single();
-  if(prior.error||!prior.data?.plan)throw Error("Original agent plan unavailable");
-  const compiled=compile({title:prior.data.plan.title+" — V2",scenes:prior.data.plan.scenes});
-  await save({plan:compiled,actual_micros:0});
+  let compiled=null,sourceVideoId=null;
+  if(REVISION){
+    const prior=await table().select("plan,video_id").eq("id","hair-journey-001").eq("state","review").single();
+    if(prior.error||!prior.data?.plan)throw Error("Original agent plan unavailable");
+    sourceVideoId=prior.data.video_id;
+    compiled=compile({title:prior.data.plan.title+" — V2",scenes:prior.data.plan.scenes});
+    await save({plan:compiled,actual_micros:0});
+  }else{
+  let reserved=0,reason="";
+  for(let i=0;i<2;i++){
+   const body=JSON.stringify({model:"gpt-6.1-terra",store:false,service_tier:"default",max_output_tokens:MAX,instructions,input:JSON.stringify({actions:ACTIONS,evidence:EVIDENCE,previousValidationError:reason}),text:{format:{type:"json_schema",name:"narrative",schema,strict:true}}});
+   const upper=Buffer.byteLength(body)+1024+MAX*5;if(reserved+upper>CAP)throw Error("Narrative budget exhausted");reserved+=upper;
+   const r=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{authorization:"Bearer "+process.env.OPENAI_API_KEY,"content-type":"application/json"},body,signal:AbortSignal.timeout(90000)});if(!r.ok)throw Error("OpenAI HTTP "+r.status);
+   const o=await r.json(),u=o.usage;if(!Number.isSafeInteger(u?.input_tokens)||!Number.isSafeInteger(u?.output_tokens)||u.input_tokens<0||u.output_tokens<0)throw Error("Usage unavailable");const charge=u.input_tokens+5*u.output_tokens;actual+=charge;await save({actual_micros:actual});if(charge>upper||actual>CAP||o.status!=="completed")throw Error("Budget or completion guard");
+   try{const p=JSON.parse((o.output||[]).flatMap(x=>x.content||[]).filter(x=>x.type==="output_text").map(x=>x.text).join(""));compiled=compile(p);break;}catch(e){reason=String(e.message).slice(0,160);}
+  }
+  if(!compiled)throw Error("No valid director plan: "+reason);await save({plan:compiled});
+
+  }
   // Validate all frames at sample points before spending CPU on the MP4.
   for(const s of compiled.scenes)for(let i=0;i<=24;i++)if(/NaN|Infinity|undefined/.test(narrativeFrame(s,i/24,"Prueba")))throw Error("Frame invalid");
   const until=Date.now()+120000;while(!(locked=tryCommercialSlot())){if(Date.now()>until)throw Error("Engine occupied");await new Promise(r=>setTimeout(r,2000));}
@@ -56,7 +71,7 @@ export async function runNarrativePilot({tryCommercialSlot,releaseCommercialSlot
   const d=duration(output);if(!Number.isFinite(d)||d<35||d>110)throw Error("Unexpected narrative length");
   const bytes=await readFile(output);if(bytes.length<10000||bytes.length>50000000)throw Error("Invalid file");
   const id=randomUUID(),sha=createHash("sha256").update(bytes).digest("hex"),media=sb.storage.from("vmv-viral-media");const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("Upload failed");
-  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:compiled.title,p_caption:"V2 del mismo guion creado por el agente. Motor visual mejorado, voz local y animación HD. Revisión privada.",p_metadata:{category:"VMV Narrative Lab",duration:d,width:WIDTH,height:HEIGHT,provider:"local-cpu",voiceProvider,sourceVideoId:prior.data.video_id,engineVersion:"narrative-v2",requiresHumanReview:true,preview:true,gptPlanDraft:{excluded:true},narrativeId:ID,source:compiled.source,sceneActions:compiled.scenes.map(s=>s.action),director:"gpt-6.1-terra",costEstimateMicros:actual},p_download_key:randomUUID()+randomUUID()});
+  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:compiled.title,p_caption:"V2 del mismo guion creado por el agente. Motor visual mejorado, voz local y animación HD. Revisión privada.",p_metadata:{category:"VMV Narrative Lab",duration:d,width:WIDTH,height:HEIGHT,provider:"local-cpu",voiceProvider,sourceVideoId,engineVersion:"narrative-v2",requiresHumanReview:true,preview:true,gptPlanDraft:{excluded:true},narrativeId:ID,source:compiled.source,sceneActions:compiled.scenes.map(s=>s.action),director:"gpt-6.1-terra",costEstimateMicros:actual},p_download_key:randomUUID()+randomUUID()});
   if(reg.error)throw Error("Register failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await save({state:"review",video_id:reg.data.id});console.log("narrative_pilot_ready");
  }catch(e){try{await save({state:"failed",failure:String(e.message).slice(0,200)});}catch{}console.error("narrative_pilot_failed",String(e.message).slice(0,160));}finally{if(locked)releaseCommercialSlot();if(dir)await rm(dir,{recursive:true,force:true});}
 }
