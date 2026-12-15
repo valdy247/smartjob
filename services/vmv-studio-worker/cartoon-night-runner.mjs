@@ -165,9 +165,9 @@ async function renderJob(sb,b,j,scenes){
   await ff(["-f","concat","-safe","0","-i",path.join(dir,"video.txt"),"-i",audio,"-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","96k","-ar","48000","-t",String(duration),"-movflags","+faststart",final]);
   const p=await probe(final),{v,d}=videoInfo(p),n=(await stat(final)).size;
   if(v.width!==720||v.height!==1280||!p.streams.some(s=>s.codec_type==="audio")||Math.abs(d-duration)>0.3||n<1024||n>FINAL_MAX)throw Error("final_validation_failed");
-  const sha=hash(await readFile(final));await patchJob(sb,j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
-  await register(sb,j,{sceneCount:6},final);
- }catch(e){keepRender=Boolean(e.retainRender);throw e;}finally{if(!keepRender)await rm(dir,{recursive:true,force:true});}
+  const sha=hash(await readFile(final));keepRender=true;await patchJob(sb,j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
+  await register(sb,j,{sceneCount:6},final);keepRender=false;
+ }catch(e){keepRender=Boolean(e.retainRender)||keepRender&&!e.deliveryId;if(keepRender)e.retainRender=true;throw e;}finally{if(!keepRender)await rm(dir,{recursive:true,force:true});}
 }
 async function cleanupReady(sb,j,scenes){
  const clips=scenes.filter(s=>s.artifact_path&&!s.artifact_deleted_at&&s.state==="stored");
