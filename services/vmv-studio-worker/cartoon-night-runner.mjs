@@ -1,3 +1,4 @@
+import {deliverGallery,deliverySpool,requireDeliveryCapacity} from "./vmv-gallery-delivery.mjs";
 // Autonomous Cartoon Lab night shift. No GPT, no ElevenLabs, no publishing.
 // All generation checkpoints precede external calls. Unknown submissions are never replayed.
 import {randomUUID,createHash} from "node:crypto";
@@ -120,28 +121,27 @@ async function ensureVoice(sb){
 async function ff(args){await exec("ffmpeg",[...FFMPEG,...args],{timeout:180000,maxBuffer:256*1024});}
 async function audioDuration(file){const r=await exec("ffprobe",["-v","error","-show_entries","format=duration","-of","default=nw=1:nk=1",file],{timeout:15000});const d=Number(r.stdout.trim());if(!Number.isFinite(d)||d<1||d>25)throw Error("narration_duration");return d;}
 async function existingVideo(sb,j){if(!j.video_id)return null;const r=await rows(sb.from("videos").select("id,status,media_path,metadata").eq("id",j.video_id).limit(1));return r[0]?.status==="ready"&&r[0]?.metadata?.sha256===j.final_sha?r[0]:null;}
-async function register(sb,j,meta){
- const r=await sb.rpc("register_chat_video",{p_id:j.video_id,p_sha:j.final_sha,p_topic:j.title,p_caption:"Cartoon Lab nocturno. Guion aprobado íntegro, voz Piper local y animación ModelsLab Fast. Pendiente de revisión humana.",p_metadata:{category:"VMV Cartoon Lab",provider:"modelslab",model:MODEL,voiceProvider:"piper-local",duration:Number(j.duration),width:720,height:1280,bytes:j.final_bytes,workflow:"cartoon-night-v1",batchId:j.batch_id,jobId:j.job_id,...meta},p_download_key:randomUUID()+randomUUID()});
- fail(r.error);if(!r.data?.id)throw Error("registration_not_confirmed");
- // Never create a second library row after an ambiguous response.
- if(r.data.id!==j.video_id){const v=await rows(sb.from("videos").select("id,status,metadata").eq("id",r.data.id).limit(1));if(v[0]?.status!=="ready"||v[0]?.metadata?.sha256!==j.final_sha)throw Error("duplicate_registration_unconfirmed");}
- await patchJob(sb,j,{state:"ready",video_id:r.data.id,error:null});
+async function register(sb,j,meta,file){
+ const bytes=await readFile(file);
+ const id=await deliverGallery(sb,bytes,{p_id:j.video_id,p_sha:j.final_sha,p_topic:j.title,p_caption:"Cartoon Lab nocturno. Guion aprobado íntegro, voz Piper local y animación ModelsLab Fast. Pendiente de revisión humana.",p_metadata:{category:"VMV Cartoon Lab",provider:"modelslab",model:MODEL,voiceProvider:"piper-local",duration:Number(j.duration),width:720,height:1280,bytes:j.final_bytes,workflow:"cartoon-night-v1",batchId:j.batch_id,jobId:j.job_id,...meta},p_download_key:randomUUID()+randomUUID()},{table:"cartoon_night_jobs",batchId:j.batch_id,jobId:j.job_id,attempt:Number(j.render_attempts),ready:{state:"ready",error:null}});
+ Object.assign(j,{state:"ready",video_id:id,error:null});
 }
 async function renderJob(sb,b,j,scenes){
- if(await existingVideo(sb,j)){await patchJob(sb,j,{state:"ready",error:null});return;}
+ await requireDeliveryCapacity(await deliverySpool());
+ if(await existingVideo(sb,j)){const dir=await mkdtemp(path.join(tmpdir(),"cartoon-check-"));try{const f=path.join(dir,"verified.mp4");await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",f);if(hash(await readFile(f))!==j.final_sha)throw Error("final_storage_verification_failed");await patchJob(sb,j,{state:"ready",error:null});return;}finally{await rm(dir,{recursive:true,force:true});}}
  await ensureVoice(sb);
- const dir=await mkdtemp(path.join(tmpdir(),"cartoon-render-"));
+ const dir=await mkdtemp(path.join(tmpdir(),"cartoon-render-"));let keepRender=false;
  try{
   // If upload was interrupted, recover the exact final artifact and never overwrite it.
   if(j.video_id&&j.final_sha){
    const old=path.join(dir,"saved.mp4");let found=false;
    try{await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",old);found=true;}catch{}
-   if(found){if(hash(await readFile(old))!==j.final_sha)throw Error("final_hash_conflict");const p=await probe(old);videoInfo(p);if(!p.streams.some(x=>x.codec_type==="audio"))throw Error("final_audio_missing");await register(sb,j,{});return;}
+   if(found){if(hash(await readFile(old))!==j.final_sha)throw Error("final_hash_conflict");const p=await probe(old);videoInfo(p);if(!p.streams.some(x=>x.codec_type==="audio"))throw Error("final_audio_missing");await register(sb,j,{},old);return;}
    // Cannot distinguish missing object from an unavailable storage service. Block, do not re-upload a different MP4.
    const lookup=await sb.storage.from("vmv-viral-media").list("",{search:j.video_id+".mp4",limit:10});
    if(lookup.error||lookup.data?.some(x=>x.name===j.video_id+".mp4"))throw Error("reconcile_reserved_final");
    if(!Array.isArray(lookup.data))throw Error("storage_lookup_unconfirmed");
-   await patchJob(sb,j,{video_id:null,final_sha:null,final_bytes:null,duration:null});
+   throw Error("reserved_final_missing_needs_review");
   }
   await patchJob(sb,j,{state:"rendering"});
   const ordered=[...scenes].sort((a,c)=>a.idx-c.idx);if(ordered.length!==6||ordered.map(s=>s.narration).join(" ")!==j.script)throw Error("narration_manifest_changed");
@@ -166,9 +166,8 @@ async function renderJob(sb,b,j,scenes){
   const p=await probe(final),{v,d}=videoInfo(p),n=(await stat(final)).size;
   if(v.width!==720||v.height!==1280||!p.streams.some(s=>s.codec_type==="audio")||Math.abs(d-duration)>0.3||n<1024||n>FINAL_MAX)throw Error("final_validation_failed");
   const sha=hash(await readFile(final));await patchJob(sb,j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
-  await uploadVerified(sb,"vmv-viral-media",j.video_id+".mp4",final,sha);
-  const verify=path.join(dir,"final-readback.mp4");await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",verify);if(hash(await readFile(verify))!==sha)throw Error("final_storage_verification_failed");await register(sb,j,{sceneCount:6});
- }finally{await rm(dir,{recursive:true,force:true});}
+  await register(sb,j,{sceneCount:6},final);
+ }catch(e){keepRender=Boolean(e.retainRender);throw e;}finally{if(!keepRender)await rm(dir,{recursive:true,force:true});}
 }
 async function cleanupReady(sb,j,scenes){
  const clips=scenes.filter(s=>s.artifact_path&&!s.artifact_deleted_at&&s.state==="stored");
@@ -211,8 +210,8 @@ async function batchTick(sb,b,options){
   if(downloading){try{await storeClip(sb,downloading);}catch{const n=Number(downloading.download_attempts||0)+1;const delay=iso(Date.now()+Math.min(600000,60000*n));if(n>=4){await requeue(sb,downloading,"clip_download_or_storage_failed");}else if(downloading.provider_id){await patchScene(sb,downloading,{state:"processing",download_attempts:n,next_poll_at:delay,error:"refresh_provider_url"});}else{await patchScene(sb,downloading,{download_attempts:n,retry_at:delay,error:"clip_download_retry"});}}return true;}
   const due=scenes.find(s=>s.state==="processing"&&(!s.next_poll_at||Date.parse(s.next_poll_at)<=Date.now()));
   if(due){await poll(sb,b,due);return true;}
-  const pending=jobs.find(j=>eligible.has(j.job_id)&&readyAt(j)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6);
-  if(pending){try{await patchJob(sb,pending,{render_attempts:Number(pending.render_attempts||0)+1});await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch(e){const n=Number(pending.render_attempts||0);await patchJob(sb,pending,{state:n>=3?"blocked":"queued",retry_at:n>=3?null:iso(Date.now()+120000*n),error:String(e.message||"render_or_registration_needs_review").slice(0,200)});}return true;}
+  const pending=jobs.find(j=>eligible.has(j.job_id)&&!j.error?.startsWith("delivery_pending:")&&readyAt(j)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6);
+  if(pending){if(pending.video_id&&pending.final_sha){const root=await deliverySpool();try{await access(path.join(root,pending.video_id,"manifest.json"));return false;}catch{}}try{await patchJob(sb,pending,{render_attempts:Number(pending.render_attempts||0)+1});await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch(e){const n=Number(pending.render_attempts||0);const deferred=Boolean(e.deliveryId);await patchJob(sb,pending,{state:deferred||e.retainRender||n>=3?"blocked":"queued",retry_at:deferred||e.retainRender||n>=3?null:iso(Date.now()+120000*n),error:String(e.message||"render_or_registration_needs_review").slice(0,200)});}return true;}
   if(jobs.every(j=>["ready","blocked"].includes(j.state))&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))){await patchBatch(sb,b,{state:"finished",pause_reason:null});return true;}
   const count=await sb.from("cartoon_night_requests").select("id",{count:"exact",head:true}).eq("batch_id",b.id);fail(count.error);
   if(count.count>=b.max_submissions&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))&&!jobs.some(j=>eligible.has(j.job_id)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6)){await patchBatch(sb,b,{state:"finished",pause_reason:"submission_limit_reached"});return true;}
