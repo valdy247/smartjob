@@ -1,4 +1,4 @@
-import {deliverGallery,deliverySpool,requireDeliveryCapacity} from "./vmv-gallery-delivery.mjs";
+import {deliverGallery,deliverySpool,requireDeliveryCapacity,hasPendingGalleryJob} from "./vmv-gallery-delivery.mjs";
 // Autonomous Cartoon Lab night shift. No GPT, no ElevenLabs, no publishing.
 // All generation checkpoints precede external calls. Unknown submissions are never replayed.
 import {randomUUID,createHash} from "node:crypto";
@@ -165,7 +165,7 @@ async function renderJob(sb,b,j,scenes){
   await ff(["-f","concat","-safe","0","-i",path.join(dir,"video.txt"),"-i",audio,"-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","96k","-ar","48000","-t",String(duration),"-movflags","+faststart",final]);
   const p=await probe(final),{v,d}=videoInfo(p),n=(await stat(final)).size;
   if(v.width!==720||v.height!==1280||!p.streams.some(s=>s.codec_type==="audio")||Math.abs(d-duration)>0.3||n<1024||n>FINAL_MAX)throw Error("final_validation_failed");
-  const sha=hash(await readFile(final));keepRender=true;await patchJob(sb,j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
+  const sha=hash(await readFile(final));keepRender=true;Object.assign(j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
   await register(sb,j,{sceneCount:6},final);keepRender=false;
  }catch(e){keepRender=Boolean(e.retainRender)||keepRender&&!e.deliveryId;if(keepRender)e.retainRender=true;throw e;}finally{if(!keepRender)await rm(dir,{recursive:true,force:true});}
 }
@@ -211,7 +211,7 @@ async function batchTick(sb,b,options){
   const due=scenes.find(s=>s.state==="processing"&&(!s.next_poll_at||Date.parse(s.next_poll_at)<=Date.now()));
   if(due){await poll(sb,b,due);return true;}
   const pending=jobs.find(j=>eligible.has(j.job_id)&&!j.error?.startsWith("delivery_pending:")&&readyAt(j)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6);
-  if(pending){if(pending.video_id&&pending.final_sha){const root=await deliverySpool();try{await access(path.join(root,pending.video_id,"manifest.json"));return false;}catch{}}try{await patchJob(sb,pending,{render_attempts:Number(pending.render_attempts||0)+1});await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch(e){const n=Number(pending.render_attempts||0);const deferred=Boolean(e.deliveryId);await patchJob(sb,pending,{state:deferred||e.retainRender||n>=3?"blocked":"queued",retry_at:deferred||e.retainRender||n>=3?null:iso(Date.now()+120000*n),error:String(e.message||"render_or_registration_needs_review").slice(0,200)});}return true;}
+  if(pending){if(await hasPendingGalleryJob(await deliverySpool(),pending.batch_id,pending.job_id))return false;try{await patchJob(sb,pending,{render_attempts:Number(pending.render_attempts||0)+1});await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch(e){const n=Number(pending.render_attempts||0);const deferred=Boolean(e.deliveryId);await patchJob(sb,pending,{state:deferred||e.retainRender||n>=3?"blocked":"queued",retry_at:deferred||e.retainRender||n>=3?null:iso(Date.now()+120000*n),error:String(e.message||"render_or_registration_needs_review").slice(0,200)});}return true;}
   if(jobs.every(j=>["ready","blocked"].includes(j.state))&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))){await patchBatch(sb,b,{state:"finished",pause_reason:null});return true;}
   const count=await sb.from("cartoon_night_requests").select("id",{count:"exact",head:true}).eq("batch_id",b.id);fail(count.error);
   if(count.count>=b.max_submissions&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))&&!jobs.some(j=>eligible.has(j.job_id)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6)){await patchBatch(sb,b,{state:"finished",pause_reason:"submission_limit_reached"});return true;}
