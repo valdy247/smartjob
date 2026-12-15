@@ -11,7 +11,7 @@ import {frame as approvedFrame} from "./vmv-overnight-c1-23.mjs";
 import {MODEL,CONTAINER_HOLD,ledgerSummary,reserveCall,settleCall} from "./vmv-openai-budget.mjs";
 import {backgroundResponse} from "./vmv-background-response.mjs";
 import {scenePrompt,combineScenes,sceneOutputCap,repairIndices} from "./vmv-scene-program.mjs";
-const PREFIX="vmvclassc-safe1:", RECOVERY_PREFIX="vmvclassc-recovery1:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
+const PREFIX="vmvclassc-safe1:", RECOVERY_PREFIX="vmvclassc-recovery2:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
 const norm=s=>s.trim().replace(/\s+/g," "),hash=b=>createHash("sha256").update(b).digest("hex");
 const run=async(cmd,args,timeout=180000)=>(await exec(cmd,args,{timeout,killSignal:"SIGKILL",maxBuffer:2*1024*1024})).stdout;
 const duration=async f=>Number((await run("ffprobe",["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",f])).trim());
@@ -22,7 +22,7 @@ const message=d=>(d.output||[]).flatMap(o=>o.type==="message"?o.content||[]:[]).
 const unFence=s=>s.replace(/^\x60\x60\x60(?:python|py|json)?\s*\n/i,"").replace(/\n\x60\x60\x60\s*$/,"").trim();
 function config(row){
  const recovery=row.source_note.startsWith(RECOVERY_PREFIX),c=JSON.parse(row.source_note.slice(recovery?RECOVERY_PREFIX.length:PREFIX.length));
- if(recovery){if(row.id!=="c1-44"||c.version!==1||c.mode!=="resume-render"||c.model!==MODEL||c.budgetUsd!==2||c.voice!=="piper-preview"||c.authorized!==true||c.priorJobId!=="c1-43")throw Error("Invalid recovery authorization");return c;}
+ if(recovery){if(row.id!=="c1-45"||c.version!==1||c.mode!=="resume-render"||c.model!==MODEL||c.budgetUsd!==2||c.voice!=="piper-preview"||c.authorized!==true||c.priorJobId!=="c1-43")throw Error("Invalid recovery authorization");return c;}
  if(row.id!=="c1-43"||!c||c.version!==1||c.mode!=="scene-by-scene"||c.model!==MODEL||c.budgetUsd!==2||c.voice!=="piper-preview"||c.authorized!==true||Object.keys(c).some(k=>!["version","mode","model","budgetUsd","voice","authorized","priorJobId"].includes(k)))throw Error("Invalid paid pilot authorization");
  if(c.priorJobId!==undefined&&(typeof c.priorJobId!=="string"||!/^c1-[0-9]{2}$/.test(c.priorJobId)))throw Error("Invalid prior experiment");
  return c;
@@ -130,7 +130,7 @@ export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,
  const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").or("source_note.like."+PREFIX+"%,source_note.like."+RECOVERY_PREFIX+"%").order("position").limit(1);
  if(q.error)throw Error("Code pilot queue read failed");
  const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;
- const recovery=row.id==="c1-44"&&row.source_note.startsWith(RECOVERY_PREFIX);
+ const recovery=row.id==="c1-45"&&row.source_note.startsWith(RECOVERY_PREFIX);
  let dir,cid,claimed=false,timeline,stage="start",done=0,total=0,started=0,priorReview;
  const ledger={model:MODEL,serviceTier:"default",rateVerifiedAt:"2026-12-14",calls:[]};
  const audit={revision:"class-c-safe-v1",model:MODEL,pass:false,ledger,visualReviews:[],programs:[],sceneSources:[],sceneStatus:[]},cost=()=>ledgerSummary(ledger);
@@ -209,7 +209,7 @@ export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,
   done=0;total=timeline.shots.length;stage="design";
   ledger.container={reserved:true,reserveUsd:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(recovery?{history:[audit.priorContainer]}:{})};await save();
   const ref=recovery?null:await reference();
-  if(recovery){if(total!==10||timeline.frames!==1000||timeline.shots.some((s,i)=>s.narration!==audit.sceneStatus[i]?.narration))throw Error("Recovery timeline mismatch");done=total;reserveCall(ledger,1800,900,{tool:true});}else{audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));}
+  if(recovery){if(total!==10||!Number.isSafeInteger(timeline.frames)||Math.abs(timeline.frames-1000)>48||timeline.shots.some((s,i)=>s.narration!==audit.sceneStatus[i]?.narration||!Number.isSafeInteger(s.frames)||s.frames<1||s.frames>288)||timeline.shots.reduce((n,s)=>n+s.frames,0)!==timeline.frames)throw Error("Recovery timeline integrity");audit.recoveryTiming={previousFrames:1000,newFrames:timeline.frames,retimedFromLocalNarration:true};done=total;const hold=reserveCall(ledger,1800,900,{tool:true});if(cost().remainingConservativeUsd*10000000<hold.reserveUnits*4)throw Error("Insufficient reserve for four bounded segments");}else{audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));}
   await save();
   async function programScene(i,feedback=""){
    stage=feedback?"repair":"design";
@@ -237,12 +237,12 @@ export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,
   if(recovery){
    stage="render";done=total;audit.renderParts=[];await save();
    const parts=[];
-   for(let start=0;start<total;start+=5){
-    const end=Math.min(total,start+5),part=start/5,shots=timeline.shots.slice(start,end),count=shots.reduce((n,s)=>n+s.frames,0);
+   for(let start=0;start<total;start+=3){
+    const end=Math.min(total,start+3),part=start/3,shots=timeline.shots.slice(start,end),count=shots.reduce((n,s)=>n+s.frames,0);
     const manifest=await put(cid,"vmv-recover-"+part+".json",JSON.stringify({fps:FPS,shots:shots.map(s=>({frames:s.frames}))}));
     const program=await put(cid,"vmv-recover-"+part+".py",combineScenes(audit.sceneSources.slice(start,end)));
     const name="vmv_recover_"+part+".mp4",target="/mnt/data/"+name;
-    const response=await request("recovery-render-part-"+part,[txt("Run exactly one Python tool call. import sys,subprocess; use subprocess.run([sys.executable]+"+JSON.stringify([runner,"render",program,manifest,target])+",cwd='/mnt/data',capture_output=True,timeout=180). Print returncode and last 800 chars of stderr. Return a link to "+target+". Do not modify files or call another tool.")],900,{tool:true,effort:"low"});
+    const response=await request("recovery-render-part-"+part,[txt("Run exactly one Python tool call. import sys,subprocess; use subprocess.run([sys.executable]+"+JSON.stringify([runner,"render",program,manifest,target])+",cwd='/mnt/data',capture_output=True,timeout=210). Print returncode and last 800 chars of stderr. Return a link to "+target+". Do not modify files or call another tool.")],900,{tool:true,effort:"low"});
     audit.renderDiagnostics.push({label:"recovery-render-part-"+part,message:message(response).slice(0,2000)});await save();
     const visual=await getFile(cid,name,24000000,response),file=path.join(dir,"part-"+part+".mp4");await writeFile(file,visual);
     const p=await probe(file),v=p.streams.find(s=>s.codec_type==="video");if(!v||v.width!==540||v.height!==960||p.streams.some(s=>s.codec_type!=="video")||Math.abs(Number(p.format.duration)-count/FPS)>.13||v.nb_frames&&Number(v.nb_frames)!==count)throw Error("Recovery part timeline mismatch "+part);
