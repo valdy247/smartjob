@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {manifest} from "./cartoon-night-manifest.mjs";
-import {admission,canSubmit,providerDisposition,generationPayload,validateManifest,MODEL} from "./cartoon-night-policy.mjs";
+import {admission,canSubmit,providerDisposition,generationPayload,validateManifest,MODEL,retrySeconds,nextSceneState,readyAt} from "./cartoon-night-policy.mjs";
 const start=Date.parse("2026-12-15T03:00:00Z");
 const batch={starts_at:new Date(start).toISOString(),ends_at:new Date(start+8*3600000).toISOString(),state:"armed",billing_verified_at:new Date(start-3600000).toISOString(),max_inflight:2,max_submissions:120};
 test("20 approved unique scripts, 120 scenes, no narration rewrite",()=>assert.equal(validateManifest(manifest),120));
@@ -11,3 +11,7 @@ test("limit includes uncertain and submitting calls",()=>{assert.equal(canSubmit
 test("enforces cap and cooldown",()=>{assert.equal(canSubmit(batch,Array(120).fill({state:"stored",submission_count:1}),start),false);assert.equal(canSubmit({...batch,next_submit_at:new Date(start+10000).toISOString()},[],start),false);});
 test("only confirmed fast model and silent footage",()=>{const p=generationPayload(manifest.jobs[0].scenes[0]);assert.equal(p.model_id,MODEL);assert.equal(p.generate_audio,false);assert.equal(p.enhance_prompt,false);assert.throws(()=>generationPayload({...manifest.jobs[0].scenes[0],model:"seedance-2-mini-t2v"}));});
 test("provider billing, rejection, rate, ambiguous acceptance and success classified",()=>{assert.equal(providerDisposition(402,{}),"billing");assert.equal(providerDisposition(200,{status:"error",message:"insufficient wallet balance"}),"billing");assert.equal(providerDisposition(429,{}),"rate");assert.equal(providerDisposition(503,{}),"uncertain");assert.equal(providerDisposition(200,{status:"processing",id:123}),"processing");assert.equal(providerDisposition(200,{status:"processing"}),"uncertain");assert.equal(providerDisposition(200,{status:"success"}),"complete");});
+
+test("provider HTTP 200 errors preserve the cooldown",()=>{assert.equal(providerDisposition(200,{status:"error",code:"rate_limited",message:"Try again in 12 minute(s)"}),"rate");assert.equal(retrySeconds(null,{message:"Try again in 12 minute(s)"}),725);assert.equal(retrySeconds({get:k=>k==="retry-after"?"900":null},{}),905);});
+test("three bounded attempts and isolated retry",()=>{const n=start;assert.equal(nextSceneState({submission_count:1},n).state,"queued");assert.equal(readyAt(nextSceneState({submission_count:1},n),n),false);assert.equal(readyAt(nextSceneState({submission_count:1},n),n+120000),true);assert.equal(nextSceneState({submission_count:3},n).state,"failed");});
+test("retry allowance does not stop at initial 120 requests",()=>{assert.equal(canSubmit({...batch,max_submissions:180},Array(120).fill({state:"stored",submission_count:1}),start),true);assert.equal(canSubmit({...batch,max_submissions:180},Array(180).fill({state:"stored",submission_count:1}),start),false);});
