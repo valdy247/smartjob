@@ -83,6 +83,30 @@ function allowed(row,m){
  if(t.table==="cartoon_night_jobs")return row.render_attempts===t.attempt&&row.final_sha===m.sha&&row.video_id===m.id&&["rendering","queued","blocked"].includes(row.state);
  return row.attempts===t.attempt&&(row.state==="working"||row.state==="failed"&&row.failure==="delivery_pending:"+m.id);
 }
+async function reserveCartoonFinal(sb,m){
+ const t=m.target;if(t.table!=="cartoon_night_jobs")return;
+ const row=await targetRow(sb,m);
+ if(row.state==="ready"||row.final_sha===m.sha&&row.video_id===m.id)return;
+ if(row.render_attempts!==t.attempt||row.final_sha!==null||row.video_id!==null||!["rendering","queued","blocked"].includes(row.state))throw Error("delivery_target_superseded");
+ const patch={video_id:m.id,final_sha:m.sha,final_bytes:m.bytes,duration:m.rpc.p_metadata.duration};
+ const r=await sb.from(t.table).update(patch).eq("batch_id",t.batchId).eq("job_id",t.jobId).eq("render_attempts",t.attempt).is("final_sha",null).is("video_id",null).in("state",["rendering","queued","blocked"]).select("video_id");
+ if(r.error||r.data?.length!==1){const fresh=await targetRow(sb,m);if(!allowed(fresh,m))throw Error("delivery_reservation_unconfirmed");}
+}
+export async function hasPendingGalleryJob(root,batchId,jobId){
+ for(const name of await readdir(root)){
+  if(!ID.test(name)&&!(name.endsWith(".staging")&&ID.test(name.slice(0,-8))))continue;
+  try{
+   const m=JSON.parse(await readFile(path.join(root,name,"manifest.json"),"utf8"));valid(m);
+   if(m.target.table==="cartoon_night_jobs"&&m.target.batchId===batchId&&m.target.jobId===jobId)return true;
+  }catch{}
+ }
+ return false;
+}
+async function notifyCartoon(sb,m,outcome,id=null){
+ const t=m.target;if(t.table!=="cartoon_night_jobs")return;
+ const r=await sb.from("production_email_outbox").upsert({event_key:"cartoon-delivery:"+t.batchId+":"+t.jobId+":"+t.attempt+":"+outcome,job_id:t.batchId+"/"+t.jobId,outcome,attempt:t.attempt,title:m.rpc.p_topic,video_id:id,failure:outcome==="failed"?"Entrega pendiente; MP4 conservado en disco persistente. No regenerar.":null,progress:{stage:outcome==="review"?"owner-review":"gallery-delivery",duration:m.rpc.p_metadata?.duration,completed:m.rpc.p_metadata?.sceneCount,total:m.rpc.p_metadata?.sceneCount}},{onConflict:"event_key",ignoreDuplicates:true});
+ if(r.error)throw Error("delivery_notification_unconfirmed");
+}
 async function receipt(sb,m){
  let row=await targetRow(sb,m), t=m.target;
  if(row.state===t.ready.state&&row.video_id){
@@ -98,8 +122,8 @@ async function commitTarget(sb,m,id){
  const r=await q.select("video_id");if(r.error||r.data?.length!==1){if(await receipt(sb,m)!==id)throw Error("delivery_receipt_write_failed");}
 }
 export async function completeDelivery(sb,root,m,localBytes){
- valid(m);const already=await receipt(sb,m);
- if(already){await rm(path.join(root,m.id),{recursive:true,force:true});await syncDir(root);return already;}
+ valid(m);await reserveCartoonFinal(sb,m);const already=await receipt(sb,m);
+ if(already){await notifyCartoon(sb,m,"review",already);await rm(path.join(root,m.id),{recursive:true,force:true});await syncDir(root);return already;}
  const bytes=localBytes||await readFile(path.join(root,m.id,"final.mp4"));
  if(bytes.length!==m.bytes||sha(bytes)!==m.sha)throw Error("delivery_spool_corrupt");
  // Stable object name, no overwrite. If upload response is lost, the next readback reconciles it.
@@ -120,6 +144,7 @@ export async function completeDelivery(sb,root,m,localBytes){
  await commitTarget(sb,m,id);
  // The committed receipt and exact library bytes are verified before the local backup is removed.
  if(await receipt(sb,m)!==id)throw Error("delivery_receipt_unconfirmed");
+ await notifyCartoon(sb,m,"review",id);
  await rm(path.join(root,m.id),{recursive:true,force:true});await syncDir(root);
  return id;
 }
@@ -132,6 +157,7 @@ export async function deliverGallery(sb,bytes,rpc,target){
  try{root=await deliverySpool();m=await stageDelivery(root,bytes,rpc,target);}catch{throw new DeliveryStageError();}
  try{return await completeDelivery(sb,root,m,bytes);}catch{
   // After durable checkpoint, never call a generator or discard the original MP4.
+  try{await notifyCartoon(sb,m,"failed");}catch{}
   try{await defer(root,m);}catch{}
   throw new DeliveryDeferred(m.id);
  }
@@ -154,7 +180,7 @@ export async function drainGalleryDeliveries(sb,root,{limit=2}={}){
   catch{console.error("delivery_manifest_needs_review",name);continue;}
   if(m.nextAt>Date.now())continue;n++;
   try{await completeDelivery(sb,root,m);console.log("gallery_delivery_recovered",name);}
-  catch{try{await defer(root,m);}catch{}console.error("gallery_delivery_pending",name);}
+  catch{try{await notifyCartoon(sb,m,"failed");}catch{}try{await defer(root,m);}catch{}console.error("gallery_delivery_pending",name);}
  }
  return n;
 }
