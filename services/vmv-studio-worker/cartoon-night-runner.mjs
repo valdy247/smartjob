@@ -107,13 +107,14 @@ async function storeClip(sb,s){
 }
 const python="/opt/vmv-tts/bin/python",modelDir=path.join(tmpdir(),"vmv-piper-preview"),model=path.join(modelDir,VOICE_MODEL+".onnx");
 let voiceReady=false;
-async function ensureVoice(){
+async function ensureVoice(sb){
  if(voiceReady)return;
  await access(python);await mkdir(modelDir,{recursive:true});
  try{await access(model);await access(model+".json");}catch{await exec(python,["-m","piper_tts.download_voices","--data-dir",modelDir,VOICE_MODEL],{timeout:150000,maxBuffer:128*1024});}
  await access(model);await access(model+".json");await exec("ffmpeg",["-version"],{timeout:15000});await exec("ffprobe",["-version"],{timeout:15000});
  const testDir=await mkdtemp(path.join(tmpdir(),"cartoon-preflight-"));
- try{const wav=path.join(testDir,"voice.wav"),mp4=path.join(testDir,"test.mp4");await exec(python,["-m","piper_tts","-m",model,"-f",wav,"--speaker","0","--","Prueba de voz local para el turno nocturno."],{timeout:60000,maxBuffer:128*1024});await audioDuration(wav);await ff(["-f","lavfi","-i","color=c=black:s=720x1280:r=24:d=2","-i",wav,"-t","2","-c:v","libx264","-threads","1","-preset","ultrafast","-pix_fmt","yuv420p","-c:a","aac",mp4]);const p=await probe(mp4);if(!p.streams.some(x=>x.codec_type==="audio")||videoInfo(p).v.width!==720)throw Error("local_preflight_failed");}finally{await rm(testDir,{recursive:true,force:true});}
+ try{const wav=path.join(testDir,"voice.wav"),mp4=path.join(testDir,"test.mp4");await exec(python,["-m","piper_tts","-m",model,"-f",wav,"--speaker","0","--","Prueba de voz local para el turno nocturno."],{timeout:60000,maxBuffer:128*1024});await audioDuration(wav);await ff(["-f","lavfi","-i","color=c=black:s=720x1280:r=24:d=2","-i",wav,"-t","2","-c:v","libx264","-threads","1","-preset","ultrafast","-pix_fmt","yuv420p","-c:a","aac",mp4]);const p=await probe(mp4);if(!p.streams.some(x=>x.codec_type==="audio")||videoInfo(p).v.width!==720)throw Error("local_preflight_failed");
+  if(sb){const object="preflight/"+randomUUID()+".mp4",sha=hash(await readFile(mp4)),verify=path.join(testDir,"readback.mp4");try{await uploadVerified(sb,CLIP_BUCKET,object,mp4,sha);await storageFile(sb,CLIP_BUCKET,object,verify);if(hash(await readFile(verify))!==sha)throw Error("preflight_storage_hash_mismatch");}finally{const removed=await sb.storage.from(CLIP_BUCKET).remove([object]);fail(removed.error);}}}finally{await rm(testDir,{recursive:true,force:true});}
  voiceReady=true;
 }
 async function ff(args){await exec("ffmpeg",[...FFMPEG,...args],{timeout:180000,maxBuffer:256*1024});}
@@ -128,7 +129,7 @@ async function register(sb,j,meta){
 }
 async function renderJob(sb,b,j,scenes){
  if(await existingVideo(sb,j)){await patchJob(sb,j,{state:"ready",error:null});return;}
- await ensureVoice();
+ await ensureVoice(sb);
  const dir=await mkdtemp(path.join(tmpdir(),"cartoon-render-"));
  try{
   // If upload was interrupted, recover the exact final artifact and never overwrite it.
@@ -200,11 +201,12 @@ async function batchTick(sb,b,options){
   }
   for(const s of scenes.filter(s=>s.state==="uncertain"&&readyAt(s))){if(s.provider_id)await patchScene(sb,s,{state:"processing",next_poll_at:iso(),retry_at:null});else await requeue(sb,s,"unknown_submission_retry_after_grace");}
   const state=admission(b);if(state!=="night")return false;
-  if(b.state==="armed"){try{await ensureVoice();if(await storageUsed(sb)>STORAGE_LIMIT-60*1024*1024)throw Error("insufficient_storage_headroom");}catch(e){await hold(sb,b,String(e.message||"local_preflight_failed").slice(0,150));return false;}await patchBatch(sb,b,{state:"running"});}
+  if(b.state==="armed"){try{if(!b.preflight_at||b.preflight_error)throw Error("preflight_required");await ensureVoice(sb);if(await storageUsed(sb)>STORAGE_LIMIT-60*1024*1024)throw Error("insufficient_storage_headroom");}catch(e){await hold(sb,b,String(e.message||"local_preflight_failed").slice(0,150));return false;}await patchBatch(sb,b,{state:"running"});}
   const cleanup=jobs.find(j=>j.state==="ready"&&(!j.cleanup_retry_at||Date.parse(j.cleanup_retry_at)<=Date.now())&&Number(j.cleanup_attempts||0)<5&&scenes.some(s=>s.job_id===j.job_id&&s.artifact_path&&!s.artifact_deleted_at));
   if(cleanup){try{await cleanupReady(sb,cleanup,scenes.filter(s=>s.job_id===cleanup.job_id));}catch{await patchJob(sb,cleanup,{cleanup_attempts:Number(cleanup.cleanup_attempts||0)+1,cleanup_retry_at:iso(Date.now()+300000)});}return true;}
   for(const j of jobs){if(j.state==="queued"&&scenes.some(s=>s.job_id===j.job_id&&s.state==="failed"))await patchJob(sb,j,{state:"blocked",error:"scene_failed"});}
-  const eligible=new Set(jobs.filter(j=>!["ready","blocked"].includes(j.state)).map(j=>j.job_id));
+  if(b.pilot_only&&["ready","blocked"].includes(jobs[0].state)){await hold(sb,b,jobs[0].state==="ready"?"pilot_ready_review_billing":"pilot_failed");return true;}
+  const eligible=new Set(jobs.filter(j=>!["ready","blocked"].includes(j.state)&&(!b.pilot_only||j.position===1)).map(j=>j.job_id));
   const downloading=scenes.find(s=>s.state==="download"&&readyAt(s));
   if(downloading){try{await storeClip(sb,downloading);}catch{const n=Number(downloading.download_attempts||0)+1;const delay=iso(Date.now()+Math.min(600000,60000*n));if(n>=4){await requeue(sb,downloading,"clip_download_or_storage_failed");}else if(downloading.provider_id){await patchScene(sb,downloading,{state:"processing",download_attempts:n,next_poll_at:delay,error:"refresh_provider_url"});}else{await patchScene(sb,downloading,{download_attempts:n,retry_at:delay,error:"clip_download_retry"});}}return true;}
   const due=scenes.find(s=>s.state==="processing"&&(!s.next_poll_at||Date.parse(s.next_poll_at)<=Date.now()));
@@ -218,10 +220,23 @@ async function batchTick(sb,b,options){
   return false;
  }finally{options.releaseCommercialSlot();}
 }
+async function runDraftPreflight(sb,options){
+ const now=iso(),drafts=await rows(sb.from("cartoon_night_batches").select("*").eq("state","draft").gt("ends_at",now).order("starts_at").limit(1));const b=drafts[0];if(!b||b.preflight_at&&(!b.preflight_error||Date.now()-Date.parse(b.preflight_at)<300000))return false;
+ if(!options.tryCommercialSlot())return false;
+ try{if(!await renew(sb,b))return false;
+  try{if(!process.env.MODELSLAB_API_KEY)throw Error("modelslab_key_missing");const bytes=await storageUsed(sb);if(bytes>STORAGE_LIMIT-60*1024*1024)throw Error("insufficient_storage_headroom");await ensureVoice(sb);
+   // Status lookup of an already generated clip; it never starts GPU generation.
+   const p=await provider("fetch/197211782",{}),d=providerDisposition(p.http,p.j);if(d!=="complete"||String(p.j.id)!=="197211782")throw Error("modelslab_readonly_probe_failed");
+   await patchBatch(sb,b,{preflight_at:iso(),preflight_error:null,preflight_receipt:{piper:true,ffmpeg:true,storage_roundtrip:true,storage_bytes:bytes,provider_status:d,provider_existing_id:"197211782",provider_remaining:p.remaining,account_billing_verified:false},lease_token:null,lease_until:null});
+  }catch(e){await patchBatch(sb,b,{preflight_at:iso(),preflight_error:String(e.message||"preflight_failed").slice(0,180),lease_token:null,lease_until:null});}
+  return true;
+ }finally{options.releaseCommercialSlot();}
+}
 // Called from the SAME existing A/B/C dispatcher, at a job boundary. No extra daemon.
 export async function runCartoonNightTick(sb,options){
  if(process.env.VMV_CARTOON_NIGHT_ENABLED!=="true")return {exclusive:false,didWork:false};
  if(options.shouldStop?.())return {exclusive:false,didWork:false};
+ await runDraftPreflight(sb,options).catch(()=>console.error("cartoon_draft_preflight_failed"));
  const now=iso();
  // Expired windows never start new requests. Close them durably and report partial results.
  const expired=await rows(sb.from("cartoon_night_batches").select("*").lte("ends_at",now).in("state",["armed","running","paused"]).order("ends_at").limit(5));
