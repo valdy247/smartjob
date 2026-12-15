@@ -41,7 +41,13 @@ create table vmv_viral.cartoon_night_scenes (
  provider_id text check (provider_id is null or provider_id ~ '^[0-9]+$'),
  source_url text,
  artifact_path text,
- artifact_sha text check (artifact_sha is null or artifact_sha ~ '^[a-f0-9]{64}
+ artifact_sha text check (artifact_sha is null or artifact_sha ~ '^[a-f0-9]{64}$'),
+ artifact_bytes integer check (artifact_bytes is null or artifact_bytes between 1024 and 52428800),
+ next_poll_at timestamptz,
+ retry_at timestamptz,
+ submitted_at timestamptz,
+ download_attempts integer not null default 0,
+ submission_count integer not null default 0 check (submission_count between 0 and 3),
  error text,
  primary key(batch_id,job_id,idx),
  foreign key(batch_id,job_id) references vmv_viral.cartoon_night_jobs(batch_id,job_id) on delete restrict
@@ -81,7 +87,7 @@ grant select,insert,update on vmv_viral.cartoon_night_requests to service_role;
 create index cartoon_night_requests_recent on vmv_viral.cartoon_night_requests(created_at);
 -- Atomic global local admission. Count all calls, including 429 and unknown.
 create function vmv_viral.reserve_cartoon_night_request(p_batch text,p_job text,p_idx integer,p_token uuid) returns uuid
-language plpgsql security invoker set search_path='' as $
+language plpgsql security invoker set search_path='' as $$
 declare result uuid; b vmv_viral.cartoon_night_batches%rowtype;
 begin
  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('vmv-cartoon-night-rate-v1',0));
@@ -92,41 +98,10 @@ begin
  if not found then return null; end if;
  insert into vmv_viral.cartoon_night_requests(batch_id,job_id,idx) values(p_batch,p_job,p_idx) returning id into result;
  return result;
-end $;
+end $$;
 revoke all on function vmv_viral.reserve_cartoon_night_request(text,text,integer,uuid) from public,anon,authenticated;
 grant execute on function vmv_viral.reserve_cartoon_night_request(text,text,integer,uuid) to service_role;
 
-insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
- values('vmv-cartoon-night-clips','vmv-cartoon-night-clips',false,52428800,array['video/mp4']);
-commit;
-),
- artifact_bytes integer check (artifact_bytes is null or artifact_bytes between 1024 and 52428800),
- next_poll_at timestamptz,
- retry_at timestamptz,
- submitted_at timestamptz,
- download_attempts integer not null default 0,
- submission_count integer not null default 0 check (submission_count between 0 and 3),
- error text,
- primary key(batch_id,job_id,idx),
- foreign key(batch_id,job_id) references vmv_viral.cartoon_night_jobs(batch_id,job_id) on delete restrict
-);
-alter table vmv_viral.cartoon_night_batches enable row level security;
-alter table vmv_viral.cartoon_night_jobs enable row level security;
-alter table vmv_viral.cartoon_night_scenes enable row level security;
-revoke all on vmv_viral.cartoon_night_batches,vmv_viral.cartoon_night_jobs,vmv_viral.cartoon_night_scenes from public,anon,authenticated;
-grant select,insert,update on vmv_viral.cartoon_night_batches,vmv_viral.cartoon_night_jobs,vmv_viral.cartoon_night_scenes to service_role;
-create index cartoon_night_batches_window on vmv_viral.cartoon_night_batches(starts_at,ends_at,state);
-create unique index cartoon_night_scene_provider_id on vmv_viral.cartoon_night_scenes(provider_id) where provider_id is not null;
--- Single worker lease. Service-role only, runs with invoker rights.
-create function vmv_viral.claim_cartoon_night(p_batch text,p_token uuid) returns boolean
-language plpgsql security invoker set search_path='' as $$
-begin
- update vmv_viral.cartoon_night_batches set lease_token=p_token,lease_until=now()+interval '15 minutes',updated_at=now()
- where id=p_batch and (lease_token=p_token or lease_until is null or lease_until<now());
- return found;
-end $$;
-revoke all on function vmv_viral.claim_cartoon_night(text,uuid) from public,anon,authenticated;
-grant execute on function vmv_viral.claim_cartoon_night(text,uuid) to service_role;
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
  values('vmv-cartoon-night-clips','vmv-cartoon-night-clips',false,52428800,array['video/mp4']);
 commit;
