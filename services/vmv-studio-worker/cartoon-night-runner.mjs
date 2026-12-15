@@ -244,7 +244,8 @@ export async function runCartoonNightTick(sb,options){
  // Expired windows never start new requests. Close them durably and report partial results.
  const expired=await rows(sb.from("cartoon_night_batches").select("*").lte("ends_at",now).in("state",["armed","running","paused"]).order("ends_at").limit(5));
  for(const old of expired){if(await renew(sb,old))await patchBatch(sb,old,{state:"finished",pause_reason:old.pause_reason||"window_closed"});}
- const matches=await rows(sb.from("cartoon_night_batches").select("*").lte("starts_at",now).gt("ends_at",now).in("state",["armed","running","paused","finished"]).order("starts_at").limit(2));
+ const matches=await rows(sb.from("cartoon_night_batches").select("*").lte("starts_at",now).gt("ends_at",now).in("state",["armed","running","paused"]).order("starts_at").limit(2));
+ if(matches.length===0){const finished=await rows(sb.from("cartoon_night_batches").select("id").lte("starts_at",now).gt("ends_at",now).eq("state","finished").limit(1));if(finished.length)return {exclusive:true,didWork:false};}
  if(matches.length===0)return {exclusive:false,didWork:false};
  if(matches.length!==1){console.error("cartoon_overlapping_batches");return {exclusive:true,didWork:false};}
  const b=matches[0];if(admission(b)!=="night")return {exclusive:true,didWork:false};
