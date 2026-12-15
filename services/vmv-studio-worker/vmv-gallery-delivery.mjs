@@ -137,6 +137,17 @@ export async function deliverGallery(sb,bytes,rpc,target){
  }
 }
 export async function drainGalleryDeliveries(sb,root,{limit=2}={}){
+ // A crash after fsync but before directory rename must not strand a completed handoff.
+ for(const name of await readdir(root)){
+  if(!name.endsWith(".staging")||!ID.test(name.slice(0,-8)))continue;
+  const id=name.slice(0,-8),dir=path.join(root,name);
+  try{
+   const m=JSON.parse(await readFile(path.join(dir,"manifest.json"),"utf8"));valid(m);
+   const bytes=await readFile(path.join(dir,"final.mp4"));
+   if(m.id!==id||bytes.length!==m.bytes||sha(bytes)!==m.sha)throw Error("incomplete staging");
+   await rename(dir,path.join(root,id));await syncDir(root);
+  }catch{console.error("delivery_staging_needs_review",id);}
+ }
  let n=0;for(const name of await readdir(root)){
   if(n>=limit)break;if(!ID.test(name))continue;
   let m;try{m=JSON.parse(await readFile(path.join(root,name,"manifest.json"),"utf8"));valid(m);if(m.id!==name)throw Error("manifest identity mismatch");}
