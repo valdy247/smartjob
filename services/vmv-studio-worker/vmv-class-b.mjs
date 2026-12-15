@@ -184,23 +184,37 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   if(claim.error)throw Error("Code pilot claim failed");if(claim.data?.length!==1)return false;claimed=true;
   audit.config=config(row);
   if(audit.config.priorJobId){
-   if(row.id!=="c1-39"||audit.config.priorJobId!=="c1-38")throw Error("Recovery authorization mismatch");
-   const p=await table().select("id,state,script,autonomous_audit").eq("id","c1-38").single();
+   const secondRecovery=row.id==="c1-40"&&audit.config.priorJobId==="c1-39";if(!secondRecovery&&!(row.id==="c1-39"&&audit.config.priorJobId==="c1-38"))throw Error("Recovery authorization mismatch");
+   const p=await table().select("id,state,script,autonomous_audit").eq("id",audit.config.priorJobId).single();
    const old=p.data?.autonomous_audit,prior=old?.ledger;
-   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-b-v1"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||!Array.isArray(prior.calls)||prior.calls.length!==14||!Array.isArray(old.sceneSources)||old.sceneSources.length!==13||old.programs?.length!==13||old.sceneStatus?.length!==13)throw Error("Prior recovery evidence unavailable");
+   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-b-v1"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||!Array.isArray(prior.calls)||prior.calls.length!==(secondRecovery?15:14)||!Array.isArray(old.sceneSources)||old.sceneSources.length!==13||old.programs?.length!==13||old.sceneStatus?.length!==13)throw Error("Prior recovery evidence unavailable");
    for(let i=0;i<13;i++){const src=old.sceneSources[i],meta=old.programs.find(x=>x.scene===i+1);if(typeof src!=="string"||!meta||hash(src)!==meta.sha256)throw Error("Prior source integrity "+(i+1));}
-   for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0||!rec.cost)throw Error("Prior accounting unresolved");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:"c1-38"});}
-   audit.sceneSources=old.sceneSources;audit.programs=old.programs;audit.sceneStatus=old.sceneStatus;done=total=13;
-   audit.recoveryFrom="c1-38";audit.priorContainer=prior.container;
+   if(secondRecovery&&(!(prior.container.history?.length===1)||prior.container.history[0]?.deleted!==true||prior.container.history[0]?.sessionPriceUpperUsd!==.03))throw Error("Prior sandbox accounting invalid");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0||(!rec.cost&&!secondRecovery))throw Error("Prior accounting unresolved");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||audit.config.priorJobId});}
+   audit.sceneSources=[...old.sceneSources];audit.programs=[...old.programs];audit.sceneStatus=[...old.sceneStatus];done=total=13;
+   audit.recoveryFrom=audit.config.priorJobId;audit.priorContainer=prior.container;
+   if(secondRecovery){
+    const before=audit.sceneSources[10];
+    if(hash(before)!=="521a7eb8ae2b2b2de3c4ba8d6d0792d32c5be073b7a8b57cb87bf6d7c839e29b")throw Error("Scene 11 expected source mismatch");
+    const oldSignature="def r(x,y,w,h,c,k=0,s='none',d=3):";
+    const fixedSignature="def r(x,y,w,h,k=0,c='#ffffff',s='none',d=3):\n        if isinstance(k,str):\n            c,k=k,0";
+    if(before.split(oldSignature).length!==2)throw Error("Scene 11 repair anchor mismatch");
+    const after=before.replace(oldSignature,fixedSignature),sha=hash(after);
+    audit.sceneSources[10]=after;
+    const pi=audit.programs.findIndex(x=>x.scene===11);
+    audit.programs[pi]={...audit.programs[pi],version:2,sha256:sha,bytes:Buffer.byteLength(after),repair:"deterministic rectangle argument order and clip fill",previousSha256:hash(before)};
+    audit.sceneStatus[10]={...audit.sceneStatus[10],version:2,status:"repaired-source"};
+    audit.manualRepair={scene:11,previousSha256:hash(before),sha256:sha,description:"Align rectangle helper with call sites; default clip fill and preserve direct color call."};
+    audit.priorDiagnostic=old.priorDiagnostic;
+   }
    const previous=prior.calls.findLast(x=>x.label==="class-b-full-render");
-   if(validId(previous?.responseId,"resp_")){try{const resp=await japi("/responses/"+previous.responseId+"?include[]=code_interpreter_call.outputs");audit.priorDiagnostic={message:message(resp).slice(0,2000),toolCalls:(resp.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};}catch(e){audit.priorDiagnostic={error:String(e.message).slice(0,200)}}}
+   if(!secondRecovery&&validId(previous?.responseId,"resp_")){try{const resp=await japi("/responses/"+previous.responseId+"?include[]=code_interpreter_call.outputs");audit.priorDiagnostic={message:message(resp).slice(0,2000),toolCalls:(resp.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};}catch(e){audit.priorDiagnostic={error:String(e.message).slice(0,200)}}}
    await save();
   }
   if(!process.env.OPENAI_API_KEY)throw Error("OpenAI key unavailable");
   dir=await mkdtemp(path.join(tmpdir(),"vmv-code-pilot-"));stage="voice";
   timeline=await piper(dir,row.script,async(i,n)=>{done=i;total=n;await save()});
   done=0;total=timeline.shots.length;stage="design";
-  ledger.container={reserved:true,reserveUsd:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(audit.priorContainer?{history:[audit.priorContainer]}:{})};await save();
+  ledger.container={reserved:true,reserveUsd:audit.recoveryFrom==="c1-39"?.09:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(audit.priorContainer?{history:[audit.priorContainer]}:{})};await save();
   const ref=await reference();
   if(audit.recoveryFrom){if(total!==13||timeline.shots.some((s,i)=>s.narration!==audit.sceneStatus[i]?.narration))throw Error("Recovery narration mismatch");done=total;}else{audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));}
   await save();
@@ -220,7 +234,7 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
    done=audit.sceneSources.filter(Boolean).length;await save();
   }
   if(!audit.recoveryFrom)for(let i=0;i<total;i++)await programScene(i);
-  let source=combineScenes(audit.sceneSources);
+  let source=combineScenes(audit.sceneSources);if(audit.manualRepair){const repaired=path.join(dir,"repaired-scene-11.py");await writeFile(repaired,audit.sceneSources[10]);await run("python3",["-I","-c","import ast,sys;ast.parse(open(sys.argv[1],encoding='utf8').read())",repaired],15000);await save();}
   stage="sandbox-create";await save();
   const c=await japi("/containers",{method:"POST",body:{name:"vmv-private-"+row.id,memory_limit:"1g",network_policy:{type:"disabled"},expires_after:{anchor:"last_active_at",minutes:20}},timeout:60000});
   if(validId(c.id,"cntr_")){cid=c.id;started=Date.now();ledger.container.id=cid;ledger.container.state="created";ledger.container.createdAt=new Date(started).toISOString();await save()}
