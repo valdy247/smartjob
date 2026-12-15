@@ -8,12 +8,12 @@ export function activeWindow(batch,now=Date.now()){
  return Number.isFinite(start)&&Number.isFinite(end)&&start<end&&now>=start&&now<end;
 }
 export function admission(batch,now=Date.now()){
- if(!batch||!activeWindow(batch,now)||batch.state==="draft"||batch.state==="finished")return "day";
- if(batch.state==="paused"||!batch.billing_verified_at)return "night-hold";
+ if(!batch||!activeWindow(batch,now)||batch.state==="draft")return "day";
+ if(["paused","finished"].includes(batch.state)||!batch.billing_verified_at)return "night-hold";
  return ["armed","running"].includes(batch.state)?"night":"day";
 }
 export function canSubmit(batch,scenes,now=Date.now()){
- if(admission(batch,now)!=="night"||Date.parse(batch.next_submit_at||0)>now)return false;
+ if(admission(batch,now)!=="night"||Date.parse(batch.ends_at)-now<30*60*1000||(batch.next_submit_at&&Date.parse(batch.next_submit_at)>now))return false;
  const limit=Math.min(MAX_CONCURRENCY,Math.max(1,Number(batch.max_inflight)||1));
  const used=scenes.filter(x=>["submitting","processing","uncertain"].includes(x.state)).length;
  const count=scenes.reduce((n,x)=>n+Number(x.submission_count||0),0);
