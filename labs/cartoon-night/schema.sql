@@ -93,6 +93,7 @@ begin
  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('vmv-cartoon-night-rate-v1',0));
  select * into b from vmv_viral.cartoon_night_batches where id=p_batch for update;
  if not found or b.lease_token is distinct from p_token or b.lease_until<=now() or b.state not in ('armed','running') or b.billing_verified_at is null or now()<b.starts_at or now()>=b.ends_at-interval '30 minutes' or coalesce(b.next_submit_at,now())>now() then return null; end if;
+ if (select count(*) from vmv_viral.cartoon_night_scenes where batch_id=p_batch and state in ('submitting','processing','uncertain'))>=b.max_inflight then return null; end if;
  if (select count(*) from vmv_viral.cartoon_night_requests where created_at>now()-interval '60 minutes')>=30 or (select count(*) from vmv_viral.cartoon_night_requests where created_at>now()-interval '30 minutes')>=15 or (select count(*) from vmv_viral.cartoon_night_requests where batch_id=p_batch)>=b.max_submissions then return null; end if;
  update vmv_viral.cartoon_night_scenes set state='submitting',submission_count=submission_count+1,submitted_at=now(),provider_id=null,source_url=null,error=null,retry_at=null,next_poll_at=null,artifact_path=null,artifact_sha=null,artifact_bytes=null,download_attempts=0 where batch_id=p_batch and job_id=p_job and idx=p_idx and state='queued' and submission_count<3 and coalesce(retry_at,now())<=now();
  if not found then return null; end if;
@@ -101,6 +102,40 @@ begin
 end $$;
 revoke all on function vmv_viral.reserve_cartoon_night_request(text,text,integer,uuid) from public,anon,authenticated;
 grant execute on function vmv_viral.reserve_cartoon_night_request(text,text,integer,uuid) to service_role;
+
+
+-- Connect the existing private Resend queue. Failure of mail never stops video work.
+create function vmv_viral.capture_cartoon_night_email() returns trigger
+language plpgsql security invoker set search_path='' as $$
+begin
+ if new.state in ('ready','blocked') and old.state is distinct from new.state then
+  insert into vmv_viral.production_email_outbox(event_key,job_id,outcome,attempt,title,video_id,failure,progress)
+  values ('cartoon:'||new.batch_id||':'||new.job_id||':'||new.state,new.job_id,case when new.state='ready' then 'review' else 'failed' end,new.render_attempts,left(new.title,200),new.video_id,left(new.error,300),jsonb_build_object('duration',new.duration,'total',6,'completed',(select count(*) from vmv_viral.cartoon_night_scenes s where s.batch_id=new.batch_id and s.job_id=new.job_id and s.state='stored'),'stage','cartoon-night'))
+  on conflict(event_key) do nothing;
+ end if;
+ return new;
+ exception when others then raise warning 'Cartoon alert capture failed SQLSTATE %',sqlstate; return new;
+end $$;
+revoke all on function vmv_viral.capture_cartoon_night_email() from public,anon,authenticated;
+grant execute on function vmv_viral.capture_cartoon_night_email() to service_role;
+create trigger capture_cartoon_night_email after update of state on vmv_viral.cartoon_night_jobs for each row execute function vmv_viral.capture_cartoon_night_email();
+create function vmv_viral.capture_cartoon_night_batch_email() returns trigger
+language plpgsql security invoker set search_path='' as $$
+declare done_count integer; blocked_count integer;
+begin
+ if new.state in ('paused','finished') and old.state is distinct from new.state then
+  select count(*) filter(where state='ready'),count(*) filter(where state='blocked') into done_count,blocked_count from vmv_viral.cartoon_night_jobs where batch_id=new.id;
+  if new.state='paused' or done_count<20 then
+   insert into vmv_viral.production_email_outbox(event_key,job_id,outcome,attempt,title,failure,progress)
+   values ('cartoon-batch:'||new.id||':'||new.state,new.id,'failed',0,'Turno nocturno Cartoon Lab — '||case when new.state='paused' then 'pausado' else 'incompleto' end,coalesce(new.pause_reason,'Fin de ventana o límite; '||blocked_count||' videos bloqueados'),jsonb_build_object('total',20,'completed',done_count,'stage','cartoon-night-batch')) on conflict(event_key) do nothing;
+  end if;
+ end if;
+ return new;
+ exception when others then raise warning 'Cartoon batch alert capture failed SQLSTATE %',sqlstate; return new;
+end $$;
+revoke all on function vmv_viral.capture_cartoon_night_batch_email() from public,anon,authenticated;
+grant execute on function vmv_viral.capture_cartoon_night_batch_email() to service_role;
+create trigger capture_cartoon_night_batch_email after update of state on vmv_viral.cartoon_night_batches for each row execute function vmv_viral.capture_cartoon_night_batch_email();
 
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types)
  values('vmv-cartoon-night-clips','vmv-cartoon-night-clips',false,52428800,array['video/mp4']);
