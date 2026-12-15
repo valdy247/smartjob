@@ -160,7 +160,7 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
  }
  async function execute(label,runner,program,manifest,target,mode){
   const argv=[runner,mode,program,manifest,target],outputs=mode==="all"?[target+".mp4",...Array.from({length:Math.ceil(total/4)},(_,i)=>target+"_preview_"+i+".jpg")]:mode==="preview"?Array.from({length:Math.ceil(total/4)},(_,i)=>target+"_"+i+".jpg"):[target];
-  return request(label,[txt("Execute exactly one Python tool call in the existing container. Do not rewrite the design or renderer. First import os, sys, subprocess. Assign argv exactly as given below. Run subprocess.run([sys.executable]+argv,cwd='/mnt/data',stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout="+(mode==="preview"?100:600)+",check=False). Exact argv: "+JSON.stringify(argv)+". Use the exact returned absolute upload paths, not guessed paths. Print subprocess return code, last 2500 characters of stdout/stderr and os.path.getsize for every expected file. If execution fails, include the actual traceback. After execution return Markdown sandbox links to ALL existing output files for export: "+JSON.stringify(outputs)+". No second tool call. Do not display images or source.")],2500,{tool:true,effort:"medium"});
+  return request(label,[txt("Use Python subprocess only; do not generate or change any animation source. Execute exactly one Python tool call in the existing container. Do not rewrite the design or renderer. First import os, sys, subprocess. Assign argv exactly as given below. Run subprocess.run([sys.executable]+argv,cwd='/mnt/data',stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout="+(mode==="preview"?100:600)+",check=False). Exact argv: "+JSON.stringify(argv)+". Use the exact returned absolute upload paths, not guessed paths. Print subprocess return code, last 2500 characters of stdout/stderr and os.path.getsize for every expected file. If execution fails, include the actual traceback. After execution return Markdown sandbox links to ALL existing output files for export: "+JSON.stringify(outputs)+". No second tool call. Do not display images or source.")],2500,{tool:true,effort:"medium"});
  }
  async function preview(version,runner,program,manifest){
   stage="preview";await save();const root="/mnt/data/vmv_preview_"+version;
@@ -183,15 +183,26 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   const claim=await table().update({state:"working",attempts:(row.attempts||0)+1,failure:null,autonomous_audit:audit,progress:progress(),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","pending").eq("source_note",row.source_note).select("id");
   if(claim.error)throw Error("Code pilot claim failed");if(claim.data?.length!==1)return false;claimed=true;
   audit.config=config(row);
-  if(audit.config.priorJobId)throw Error("Class B comparison requires fresh scene generation");
-  if(audit.config.priorJobId){const p=await table().select("id,state,script,autonomous_audit").eq("id",audit.config.priorJobId).single();if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script))throw Error("Prior experiment not confirmed");const prior=p.data.autonomous_audit?.ledger;if(!prior||prior.model!==MODEL||!Array.isArray(prior.calls)||prior.calls.length===0||prior.container?.state!=="not-created")throw Error("Prior accounting unavailable");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0)throw Error("Invalid prior reservation");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||p.data.id});}await save();}
+  if(audit.config.priorJobId){
+   if(row.id!=="c1-39"||audit.config.priorJobId!=="c1-38")throw Error("Recovery authorization mismatch");
+   const p=await table().select("id,state,script,autonomous_audit").eq("id","c1-38").single();
+   const old=p.data?.autonomous_audit,prior=old?.ledger;
+   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-b-v1"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||!Array.isArray(prior.calls)||prior.calls.length!==14||!Array.isArray(old.sceneSources)||old.sceneSources.length!==13||old.programs?.length!==13||old.sceneStatus?.length!==13)throw Error("Prior recovery evidence unavailable");
+   for(let i=0;i<13;i++){const src=old.sceneSources[i],meta=old.programs.find(x=>x.scene===i+1);if(typeof src!=="string"||!meta||hash(src)!==meta.sha256)throw Error("Prior source integrity "+(i+1));}
+   for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0||!rec.cost)throw Error("Prior accounting unresolved");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:"c1-38"});}
+   audit.sceneSources=old.sceneSources;audit.programs=old.programs;audit.sceneStatus=old.sceneStatus;done=total=13;
+   audit.recoveryFrom="c1-38";audit.priorContainer=prior.container;
+   const previous=prior.calls.findLast(x=>x.label==="class-b-full-render");
+   if(validId(previous?.responseId,"resp_")){try{const resp=await japi("/responses/"+previous.responseId+"?include[]=code_interpreter_call.outputs");audit.priorDiagnostic={message:message(resp).slice(0,2000),toolCalls:(resp.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};}catch(e){audit.priorDiagnostic={error:String(e.message).slice(0,200)}}}
+   await save();
+  }
   if(!process.env.OPENAI_API_KEY)throw Error("OpenAI key unavailable");
   dir=await mkdtemp(path.join(tmpdir(),"vmv-code-pilot-"));stage="voice";
   timeline=await piper(dir,row.script,async(i,n)=>{done=i;total=n;await save()});
   done=0;total=timeline.shots.length;stage="design";
-  ledger.container={reserved:true,reserveUsd:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created"};await save();
+  ledger.container={reserved:true,reserveUsd:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(audit.priorContainer?{history:[audit.priorContainer]}:{})};await save();
   const ref=await reference();
-  audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));
+  if(audit.recoveryFrom){if(total!==13||timeline.shots.some((s,i)=>s.narration!==audit.sceneStatus[i]?.narration))throw Error("Recovery narration mismatch");done=total;}else{audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));}
   await save();
   async function programScene(i,feedback=""){
    stage=feedback?"repair":"design";
@@ -208,7 +219,7 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
    audit.sceneStatus[i]={...audit.sceneStatus[i],status:"code-saved",version:feedback?2:1};
    done=audit.sceneSources.filter(Boolean).length;await save();
   }
-  for(let i=0;i<total;i++)await programScene(i);
+  if(!audit.recoveryFrom)for(let i=0;i<total;i++)await programScene(i);
   let source=combineScenes(audit.sceneSources);
   stage="sandbox-create";await save();
   const c=await japi("/containers",{method:"POST",body:{name:"vmv-private-"+row.id,memory_limit:"1g",network_policy:{type:"disabled"},expires_after:{anchor:"last_active_at",minutes:20}},timeout:60000});
@@ -218,7 +229,7 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   const manifest=await put(cid,"vmv-manifest.json",JSON.stringify({fps:FPS,shots:timeline.shots.map(s=>({frames:s.frames}))}));
   const program=await put(cid,"vmv-class-b-scenes.py",source);
   stage="render";done=total;await save();
-  const response=await execute("class-b-full-render",runner,program,manifest,"/mnt/data/vmv_class_b","all");
+  const response=await execute("class-b-full-render",runner,program,manifest,"/mnt/data/vmv_class_b","all");audit.renderDiagnostic={message:message(response).slice(0,3000),outputs:(response.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};try{const rr=await japi("/responses/"+response.id+"?include[]=code_interpreter_call.outputs");audit.renderDiagnostic.outputs=(rr.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}));}catch{}await save();
   const visual=await getFile(cid,"vmv_class_b.mp4",48000000,response),silent=path.join(dir,"visual.mp4");await writeFile(silent,visual);
   const sheets=[];for(let i=0;i<Math.ceil(total/4);i++)sheets.push(await getFile(cid,"vmv_class_b_preview_"+i+".jpg",2500000,response));
   await close();stage="audit";await save();
@@ -237,7 +248,7 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("Final MP4 size");
   const id=randomUUID(),sha=hash(bytes),media=sb.storage.from("vmv-viral-media");
   const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("MP4 upload failed");
-  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Class B Lab",bytes:bytes.length,productionClass:"B",baselineVideoId:audit.baselineVideoId,duration:fd,width:720,height:1280,fps:FPS,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:timeline.exact,shotCount:total,directorMode:"class-b-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:false,tags:[]},p_download_key:randomUUID()+randomUUID()});
+  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Class B Lab",bytes:bytes.length,productionClass:"B",baselineVideoId:audit.baselineVideoId,...(audit.recoveryFrom?{recoveryFrom:audit.recoveryFrom}:{}),duration:fd,width:720,height:1280,fps:FPS,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:timeline.exact,shotCount:total,directorMode:"class-b-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:false,tags:[]},p_download_key:randomUUID()+randomUUID()});
   if(reg.error)throw Error("MP4 registration failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);
   stage="ready";audit.pass=review.pass;audit.finishedAt=new Date().toISOString();audit.elapsedSeconds=Math.round((Date.parse(audit.finishedAt)-Date.parse(audit.startedAt))/1000);await save({state:"review",video_id:reg.data.id,failure:null,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:"piper-preview",narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,productionClass:"B",elapsedSeconds:audit.elapsedSeconds,openAiCost:cost()}});
   console.log("vmv_code_pilot_ready",row.id,reg.data.id,JSON.stringify(cost()));return true;
