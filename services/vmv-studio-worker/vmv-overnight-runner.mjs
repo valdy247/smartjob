@@ -1,3 +1,4 @@
+import {deliverGallery,deliverySpool,requireDeliveryCapacity,drainGalleryDeliveries} from "./vmv-gallery-delivery.mjs";
 import {createClient} from "@supabase/supabase-js";
 import {randomUUID,createHash} from "node:crypto";
 import {spawn,execFile} from "node:child_process";
@@ -46,6 +47,7 @@ async function chainRasterBatch(dir,frame,key,offset,count,total){
  return stdout;
 }
 export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommercialSlot,tableName="overnight_queue_v1"}){
+ await requireDeliveryCapacity(await deliverySpool());
  const VERSION=row.id,EXACT=normalize(row.script),frame=module.frame,SHOTS=module.plan(row.script),boundedChain=tableName==="overnight_queue_v1"&&row.id==="c1-14"&&row.autonomous_audit?.spatialRevision==="v5-chain";
  if(!Array.isArray(SHOTS)||!SHOTS.length||SHOTS.some(x=>!Array.isArray(x)||typeof x[0]!=="string"||typeof x[1]!=="string"||!x[1].trim()))throw Error("Invalid director plan");
  const table=()=>sb.from(tableName);
@@ -54,7 +56,7 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  const claimBase=table().update({state:"working",failure:null,attempts:row.attempts+1,updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state",waterRecovery||finalVoice?"failed":"prepared");
  const claim=await (finalVoice?claimBase.eq("failure",WATER_MARK):waterRecovery?claimBase.eq("failure","water-drink-camera-v2-ready"):isDynamicRow(row)?claimBase.eq("source_note",row.source_note).eq("script",row.script):claimBase).select("id");
  if(claim.error)throw Error("Claim failed");if(claim.data?.length!==1)return;
- let dir,locked=false;
+ let dir,locked=false,keepRender=false;
  async function save(fields){const {plan,...rest}=fields;const r=await table().update({...rest,...(plan?{progress:plan}:{}),updated_at:new Date().toISOString()}).eq("id",VERSION).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("State write failed")}
  try{
  const lock=async()=>{const until=Date.now()+120000;while(!(locked=tryCommercialSlot())){if(Date.now()>until)throw Error("Engine occupied");await new Promise(r=>setTimeout(r,2000));}};
@@ -125,9 +127,10 @@ export async function renderJob(sb,row,module,{tryCommercialSlot,releaseCommerci
  }finally{clearTimeout(timer);if(proc.exitCode===null)proc.kill();}
  await save({plan:{phase:"verify",completed:plans.length,total:plans.length,duration:clock}});const d=await dur(out),streams=JSON.parse(await run("ffprobe",["-v","error","-show_streams","-of","json",out])).streams,v=streams.find(x=>x.codec_type==="video"),a=streams.find(x=>x.codec_type==="audio");if(!v||!a||v.width!==720||v.height!==1280||Math.abs(d-clock)>.15||Math.abs(Number(v.duration)-Number(a.duration))>.2)throw Error("Final audiovisual validation");
  const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("File size");
- const id=randomUUID(),sha=createHash("sha256").update(bytes).digest("hex"),media=sb.storage.from("vmv-viral-media");const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("Upload failed");
- const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title+(tableName==="creative_room_jobs"?" — Sala creativa":row.autonomous_audit?.revision===REVISION_2D?" — Documental 2D":row.autonomous_audit?.version===4?" — Director V4":row.autonomous_plan?" — Director V3":""),p_caption:"Guion íntegro; animación procedural propia; revisión privada, cifras del guion sin nueva verificación.",p_metadata:{category:tableName==="creative_room_jobs"?"VMV Creative Room":"VMV Narrative Lab",...(tableName==="creative_room_jobs"?{creativeRoomIdeaId:row.id}:{}),duration:d,width:720,height:1280,voiceProvider:finalVoice?"elevenlabs":"piper-preview",voiceModel:finalVoice?"eleven_multilingual_v2":"es_ES-sharvard-medium",...(finalVoice?{voiceId:BRIAN_C,sourceVideoId:WATER_SOURCE,readyForMuse:true,tags:["Ready for Muse"],ownerVisualApproval:true,voiceReceipt}:{}),exactScript:EXACT,shotCount:cutCount,maxShotDuration:maxShot,directorMode:row.autonomous_audit?.revision===REVISION_2D?REVISION_2D:row.autonomous_audit?.version===4?"autonomous-scene-v4":row.autonomous_plan?"autonomous-pilot-v1":"overnight-supervised",...(row.autonomous_plan?{aiVisualReview:row.autonomous_audit,...(row.autonomous_audit?.revision===REVISION_2D?{}:{aiCostReserveMaxMicros:row.autonomous_audit?.version===4?1440000:1000000})}:{}),cameraEngine:row.autonomous_audit?.revision===REVISION_2D?"keyframed-layer-follow-2d":"multidirectional-route-v2",visualReport,fps:FPS,captionTiming:finalVoice?"elevenlabs-word-alignment":"phrase-duration-weighted",engineVersion:VERSION,requiresHumanReview:true,gptPlanDraft:{excluded:true},...(row.autonomous_plan||finalVoice?{}:{costEstimateMicros:0})},p_download_key:randomUUID()+randomUUID()});if(reg.error)throw Error("Register failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);await save({state:"review",video_id:reg.data.id,plan:{phase:"ready",completed:plans.length,total:plans.length,duration:d,shotCount:cutCount,maxShotDuration:maxShot,voice:voiceName,narrationIntegrity:true}});console.log("overnight_ready",reg.data.id,d.toFixed(2),cutCount);
- }catch(e){console.error("overnight_failed",String(e.message).slice(0,220));try{await save({state:"failed",failure:String(e.message).slice(0,200)})}catch{}}finally{if(locked)releaseCommercialSlot();if(dir)await rm(dir,{recursive:true,force:true});}
+ const id=randomUUID(),sha=createHash("sha256").update(bytes).digest("hex");
+ const delivered=await deliverGallery(sb,bytes,{p_id:id,p_sha:sha,p_topic:row.title+(tableName==="creative_room_jobs"?" — Sala creativa":row.autonomous_audit?.revision===REVISION_2D?" — Documental 2D":row.autonomous_audit?.version===4?" — Director V4":row.autonomous_plan?" — Director V3":""),p_caption:"Guion íntegro; animación procedural propia; revisión privada, cifras del guion sin nueva verificación.",p_metadata:{category:tableName==="creative_room_jobs"?"VMV Creative Room":"VMV Narrative Lab",...(tableName==="creative_room_jobs"?{creativeRoomIdeaId:row.id}:{}),duration:d,width:720,height:1280,voiceProvider:finalVoice?"elevenlabs":"piper-preview",voiceModel:finalVoice?"eleven_multilingual_v2":"es_ES-sharvard-medium",...(finalVoice?{voiceId:BRIAN_C,sourceVideoId:WATER_SOURCE,readyForMuse:true,tags:["Ready for Muse"],ownerVisualApproval:true,voiceReceipt}:{}),exactScript:EXACT,shotCount:cutCount,maxShotDuration:maxShot,directorMode:row.autonomous_audit?.revision===REVISION_2D?REVISION_2D:row.autonomous_audit?.version===4?"autonomous-scene-v4":row.autonomous_plan?"autonomous-pilot-v1":"overnight-supervised",...(row.autonomous_plan?{aiVisualReview:row.autonomous_audit,...(row.autonomous_audit?.revision===REVISION_2D?{}:{aiCostReserveMaxMicros:row.autonomous_audit?.version===4?1440000:1000000})}:{}),cameraEngine:row.autonomous_audit?.revision===REVISION_2D?"keyframed-layer-follow-2d":"multidirectional-route-v2",visualReport,fps:FPS,captionTiming:finalVoice?"elevenlabs-word-alignment":"phrase-duration-weighted",engineVersion:VERSION,requiresHumanReview:true,gptPlanDraft:{excluded:true},...(row.autonomous_plan||finalVoice?{}:{costEstimateMicros:0})},p_download_key:randomUUID()+randomUUID()},{table:tableName,jobId:row.id,attempt:row.attempts+1,ready:{state:"review",failure:null,progress:{phase:"ready",completed:plans.length,total:plans.length,duration:d,shotCount:cutCount,maxShotDuration:maxShot,voice:voiceName,narrationIntegrity:true}}});
+ console.log("overnight_ready",delivered,d.toFixed(2),cutCount);
+ }catch(e){keepRender=Boolean(e.retainRender);console.error("overnight_failed",String(e.message).slice(0,220));try{await save({state:"failed",failure:String(e.message).slice(0,200)})}catch{}}finally{if(locked)releaseCommercialSlot();if(dir&&!keepRender)await rm(dir,{recursive:true,force:true});}
 }
 
 export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot,shouldStop=()=>false}){
@@ -138,6 +141,9 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  while(!shouldStop()){
   try{
+   const deliveryRoot=await deliverySpool();
+   if(tryCommercialSlot()){try{await drainGalleryDeliveries(sb,deliveryRoot);}finally{releaseCommercialSlot();}}
+   await requireDeliveryCapacity(deliveryRoot);
    await drainProductionEmails(sb).catch(e=>console.error("vmv_production_email_error",String(e.message).slice(0,120)));
    // Existing daytime production is never interrupted: this check runs between jobs.
    if(process.env.VMV_CARTOON_NIGHT_ENABLED==="true"){
