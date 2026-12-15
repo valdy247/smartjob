@@ -9,7 +9,7 @@ import {Readable,Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import path from "node:path";
 import {tmpdir} from "node:os";
-import {MODEL,VOICE_MODEL,CLIP_BUCKET,admission,canSubmit,providerDisposition,generationPayload,retrySeconds,nextSceneState,readyAt} from "./cartoon-night-policy.mjs";
+import {MODEL,VOICE_MODEL,CLIP_BUCKET,admission,canSubmit,providerDisposition,generationPayload,retrySeconds,nextSceneState,readyAt,isShortBatch,assertPortrait,assertShortSource,shortTiming,validBatchLayout} from "./cartoon-night-policy.mjs";
 const exec=promisify(execFile), TOKEN=randomUUID(), MAX=50*1024*1024, CLIP_MAX=8*1024*1024, FINAL_MAX=15*1024*1024, STORAGE_LIMIT=900000000;
 const FFMPEG=["-nostdin","-hide_banner","-loglevel","error","-y","-threads","1","-filter_threads","1"];
 const iso=(ms=Date.now())=>new Date(ms).toISOString();
@@ -44,7 +44,7 @@ async function submit(sb,b,s){
  const fresh=(await rows(sb.from("cartoon_night_scenes").select("*").eq("batch_id",s.batch_id).eq("job_id",s.job_id).eq("idx",s.idx).limit(1)))[0];
  if(!fresh||fresh.state!=="submitting")throw Error("cartoon_reservation_lost");Object.assign(s,fresh);
  let r;
- try{r=await provider("text-to-video",generationPayload({prompt:s.prompt,seconds:10,model:MODEL}));}
+ try{r=await provider("text-to-video",generationPayload({prompt:s.prompt,seconds:isShortBatch(b.id)?6:10,model:MODEL}));}
  catch{await receipt(sb,requestId,"uncertain");await patchScene(sb,s,{state:"uncertain",error:"submission_result_unknown",retry_at:iso(Date.now()+20*60000)});return true;}
  const {http,j}=r,id=/^\d+$/.test(String(j.id))?String(j.id):null,d=providerDisposition(http,j),url=resultUrl(j);
  await receipt(sb,requestId,payment(j)?"billing":d,id);
@@ -74,8 +74,9 @@ async function fetchFile(url,file,valid){
  let n=0;await pipeline(Readable.fromWeb(r.body),new Transform({transform(b,e,cb){n+=b.length;cb(n>MAX?Error("media_size_limit"):null,b);}}),createWriteStream(file,{flags:"wx",mode:0o600}));
  if(n<1024)throw Error("media_incomplete");
 }
-async function probe(file){const r=await exec("ffprobe",["-v","error","-show_entries","format=format_name,duration:stream=codec_type,codec_name,width,height","-of","json",file],{timeout:20000,maxBuffer:128*1024});return JSON.parse(r.stdout);}
+async function probe(file){const r=await exec("ffprobe",["-v","error","-show_entries","format=format_name,duration:stream=codec_type,codec_name,width,height,sample_aspect_ratio:stream_tags=rotate:stream_side_data=rotation","-of","json",file],{timeout:20000,maxBuffer:128*1024});return JSON.parse(r.stdout);}
 function videoInfo(p){const v=p.streams?.find(s=>s.codec_type==="video"),d=Number(p.format?.duration);if(!v||!Number.isFinite(d)||d<1||d>180||!String(p.format?.format_name).split(",").includes("mp4"))throw Error("invalid_mp4");return {v,d};}
+function sourceInfo(p,id){const info=videoInfo(p);assertPortrait(info.v);if(isShortBatch(id))assertShortSource(info.d);return info;}
 async function storageFile(sb,bucket,obj,file){
  const r=await sb.storage.from(bucket).createSignedUrl(obj,300);if(r.error||!r.data?.signedUrl)throw Error("storage_read_failed");
  const root=new URL(process.env.VMV_SUPABASE_URL||process.env.SUPABASE_URL);
@@ -94,10 +95,10 @@ async function storeClip(sb,s){
  try{
   const object=s.artifact_path||s.batch_id+"/"+s.job_id+"/"+s.idx+"-"+s.submission_count+".mp4",f=path.join(dir,"clip.mp4");
   // Recover an already-uploaded clip first, without regenerating or requiring a live provider link.
-  if(s.artifact_sha){try{await storageFile(sb,CLIP_BUCKET,object,f);if(hash(await readFile(f))!==s.artifact_sha)throw Error("clip_hash_mismatch");videoInfo(await probe(f));await patchScene(sb,s,{state:"stored",source_url:null});return;}catch{await rm(f,{force:true});}}
-  await fetchFile(s.source_url,f,isProviderUrl);const {v}=videoInfo(await probe(f));if(v.height<=v.width)throw Error("clip_not_vertical");
+  if(s.artifact_sha){try{await storageFile(sb,CLIP_BUCKET,object,f);if(hash(await readFile(f))!==s.artifact_sha)throw Error("clip_hash_mismatch");sourceInfo(await probe(f),s.batch_id);await patchScene(sb,s,{state:"stored",source_url:null});return;}catch{await rm(f,{force:true});}}
+  await fetchFile(s.source_url,f,isProviderUrl);sourceInfo(await probe(f),s.batch_id);
   let source=f;
-  if((await stat(f)).size>CLIP_MAX){source=path.join(dir,"compact.mp4");await ff(["-i",f,"-an","-vf","scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=24","-c:v","libx264","-threads","1","-preset","ultrafast","-crf","25","-maxrate","1600k","-bufsize","3200k","-pix_fmt","yuv420p","-movflags","+faststart",source]);videoInfo(await probe(source));}
+  if((await stat(f)).size>CLIP_MAX){source=path.join(dir,"compact.mp4");await ff(["-i",f,"-an","-vf","scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=24","-c:v","libx264","-threads","1","-preset","ultrafast","-crf","25","-maxrate","1600k","-bufsize","3200k","-pix_fmt","yuv420p","-movflags","+faststart",source]);sourceInfo(await probe(source),s.batch_id);}
   const bytes=await readFile(source),sha=hash(bytes);if(bytes.length>CLIP_MAX)throw Error("compact_clip_too_large");
   if(s.artifact_sha&&s.artifact_sha!==sha)throw Error("clip_changed");
   await patchScene(sb,s,{artifact_path:object,artifact_sha:sha,artifact_bytes:bytes.length});
@@ -144,17 +145,18 @@ async function renderJob(sb,b,j,scenes){
    await patchJob(sb,j,{video_id:null,final_sha:null,final_bytes:null,duration:null});
   }
   await patchJob(sb,j,{state:"rendering"});
-  const ordered=[...scenes].sort((a,c)=>a.idx-c.idx);if(ordered.length!==6||ordered.map(s=>s.narration).join(" ")!==j.script)throw Error("narration_manifest_changed");
+  const ordered=[...scenes].sort((a,c)=>a.idx-c.idx);if((isShortBatch(b.id)?ordered.length<8||ordered.length>18:ordered.length!==6)||ordered.map(s=>s.narration).join(" ")!==j.script)throw Error("narration_manifest_changed");
   let duration=0;
   for(const s of ordered){
    if(!await renew(sb,b))throw Error("cartoon_lease_lost");
    const raw=path.join(dir,"raw"+s.idx+".mp4"),wav=path.join(dir,"voice"+s.idx+".wav"),a=path.join(dir,"a"+s.idx+".wav"),v=path.join(dir,"v"+s.idx+".mp4");
    await storageFile(sb,CLIP_BUCKET,s.artifact_path,raw);
    if(hash(await readFile(raw))!==s.artifact_sha)throw Error("clip_hash_mismatch");
-   const src=videoInfo(await probe(raw));
+   const src=sourceInfo(await probe(raw),b.id);
    await exec(python,["-m","piper_tts","-m",model,"-f",wav,"--speaker","0","--",s.narration],{timeout:60000,maxBuffer:128*1024});
-   const seconds=Math.ceil((await audioDuration(wav)+0.12)*24)/24;duration+=seconds;
-   await ff(["-i",wav,"-af","apad","-t",String(seconds),"-ar","24000","-ac","1","-c:a","pcm_s16le",a]);
+   const voiceSeconds=await audioDuration(wav),timing=isShortBatch(b.id)?shortTiming(voiceSeconds):{seconds:Math.ceil((voiceSeconds+0.12)*24)/24,tempo:1};
+   const {seconds,tempo}=timing;duration+=seconds;
+   await ff(["-i",wav,"-af","atempo="+tempo+",apad","-t",String(seconds),"-ar","24000","-ac","1","-c:a","pcm_s16le",a]);
    await ff(["-i",raw,"-an","-vf","setpts="+(seconds/src.d)+"*PTS,scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=24,tpad=stop_mode=clone:stop_duration=0.15","-t",String(seconds),"-c:v","libx264","-threads","1","-preset","ultrafast","-crf","26","-maxrate","1150k","-bufsize","2300k","-pix_fmt","yuv420p",v]);
    await rm(raw,{force:true});await rm(wav,{force:true});
   }
@@ -167,7 +169,7 @@ async function renderJob(sb,b,j,scenes){
   if(v.width!==720||v.height!==1280||!p.streams.some(s=>s.codec_type==="audio")||Math.abs(d-duration)>0.3||n<1024||n>FINAL_MAX)throw Error("final_validation_failed");
   const sha=hash(await readFile(final));await patchJob(sb,j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
   await uploadVerified(sb,"vmv-viral-media",j.video_id+".mp4",final,sha);
-  const verify=path.join(dir,"final-readback.mp4");await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",verify);if(hash(await readFile(verify))!==sha)throw Error("final_storage_verification_failed");await register(sb,j,{sceneCount:6});
+  const verify=path.join(dir,"final-readback.mp4");await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",verify);if(hash(await readFile(verify))!==sha)throw Error("final_storage_verification_failed");await register(sb,j,{sceneCount:ordered.length});
  }finally{await rm(dir,{recursive:true,force:true});}
 }
 async function cleanupReady(sb,j,scenes){
@@ -190,7 +192,7 @@ async function batchTick(sb,b,options){
   const fresh=(await rows(sb.from("cartoon_night_batches").select("*").eq("id",b.id).limit(1)))[0];if(!fresh||fresh.lease_token!==TOKEN)return false;Object.assign(b,fresh);
   const jobs=await rows(sb.from("cartoon_night_jobs").select("*").eq("batch_id",b.id).order("position"));
   const scenes=await rows(sb.from("cartoon_night_scenes").select("*").eq("batch_id",b.id).order("idx"));
-  if(jobs.length!==20||scenes.length!==120){await hold(sb,b,"invalid_manifest");return false;}
+  if(!validBatchLayout(b.id,jobs,scenes)){await hold(sb,b,"invalid_manifest");return false;}
   for(const s of scenes.filter(s=>s.state==="submitting")){
    const recent=(await rows(sb.from("cartoon_night_requests").select("*").eq("batch_id",s.batch_id).eq("job_id",s.job_id).eq("idx",s.idx).order("created_at",{ascending:false}).limit(1)))[0];
    if(recent?.disposition==="billing"){await hold(sb,b,"billing_or_entitlement");return false;}
@@ -211,11 +213,12 @@ async function batchTick(sb,b,options){
   if(downloading){try{await storeClip(sb,downloading);}catch{const n=Number(downloading.download_attempts||0)+1;const delay=iso(Date.now()+Math.min(600000,60000*n));if(n>=4){await requeue(sb,downloading,"clip_download_or_storage_failed");}else if(downloading.provider_id){await patchScene(sb,downloading,{state:"processing",download_attempts:n,next_poll_at:delay,error:"refresh_provider_url"});}else{await patchScene(sb,downloading,{download_attempts:n,retry_at:delay,error:"clip_download_retry"});}}return true;}
   const due=scenes.find(s=>s.state==="processing"&&(!s.next_poll_at||Date.parse(s.next_poll_at)<=Date.now()));
   if(due){await poll(sb,b,due);return true;}
-  const pending=jobs.find(j=>eligible.has(j.job_id)&&readyAt(j)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6);
+  const allStored=j=>{const a=scenes.filter(s=>s.job_id===j.job_id);return a.length>0&&a.every(s=>s.state==="stored");};
+  const pending=jobs.find(j=>eligible.has(j.job_id)&&readyAt(j)&&allStored(j));
   if(pending){try{await patchJob(sb,pending,{render_attempts:Number(pending.render_attempts||0)+1});await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch(e){const n=Number(pending.render_attempts||0);await patchJob(sb,pending,{state:n>=3?"blocked":"queued",retry_at:n>=3?null:iso(Date.now()+120000*n),error:String(e.message||"render_or_registration_needs_review").slice(0,200)});}return true;}
   if(jobs.every(j=>["ready","blocked"].includes(j.state))&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))){await patchBatch(sb,b,{state:"finished",pause_reason:null});return true;}
   const count=await sb.from("cartoon_night_requests").select("id",{count:"exact",head:true}).eq("batch_id",b.id);fail(count.error);
-  if(count.count>=b.max_submissions&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))&&!jobs.some(j=>eligible.has(j.job_id)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6)){await patchBatch(sb,b,{state:"finished",pause_reason:"submission_limit_reached"});return true;}
+  if(count.count>=b.max_submissions&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))&&!jobs.some(j=>eligible.has(j.job_id)&&allStored(j))){await patchBatch(sb,b,{state:"finished",pause_reason:"submission_limit_reached"});return true;}
   if(canSubmit(b,scenes)){if(await storageUsed(sb)>STORAGE_LIMIT-60*1024*1024){await hold(sb,b,"storage_headroom_exhausted");return false;}const first=jobs.find(j=>eligible.has(j.job_id)&&scenes.some(s=>s.job_id===j.job_id&&s.state==="queued"&&readyAt(s)));const next=first&&scenes.find(s=>s.job_id===first.job_id&&s.state==="queued"&&readyAt(s));if(next)return !!await submit(sb,b,next);}
   return false;
  }finally{options.releaseCommercialSlot();}

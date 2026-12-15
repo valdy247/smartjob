@@ -31,8 +31,9 @@ export function providerDisposition(status,body={}){
  return "uncertain";
 }
 export function generationPayload(scene){
- if(!scene?.prompt||scene.seconds!==10||scene.model&&scene.model!==MODEL)throw Error("Invalid approved Cartoon Lab scene");
- return {model_id:MODEL,prompt:scene.prompt,duration:10,aspect_ratio:"9:16",portrait:true,resolution:"768P",generate_audio:false,enhance_prompt:false};
+ if(!scene?.prompt||![4,5,6,10].includes(scene.seconds)||scene.model&&scene.model!==MODEL)throw Error("Invalid approved Cartoon Lab scene");
+ const prompt=scene.seconds===10?scene.prompt:scene.prompt+" Compose natively in upright portrait 9:16. Keep horizon, gravity, figures and all action upright; no sideways landscape shot, rotated frame, letterboxing or landscape inset. One clear animated shot.";
+ return {model_id:MODEL,prompt,duration:scene.seconds,aspect_ratio:"9:16",portrait:true,resolution:"768P",generate_audio:false,enhance_prompt:false};
 }
 export function validateManifest(m){
  if(m.jobs.length!==MAX_VIDEOS||new Set(m.jobs.map(x=>x.id)).size!==MAX_VIDEOS)throw Error("Batch must contain 20 unique jobs");
@@ -53,3 +54,27 @@ export function nextSceneState(scene,now=Date.now(),reason="provider_failed"){
  return count<MAX_ATTEMPTS?{state:"queued",retry_at:new Date(now+Math.min(600000,60000*Math.pow(2,count))).toISOString(),error:reason}:{state:"failed",retry_at:null,error:reason};
 }
 export function readyAt(row,now=Date.now()){return !row.retry_at||Date.parse(row.retry_at)<=now;}
+
+export const isShortBatch=id=>typeof id==="string"&&id.endsWith("-short-v2");
+export function assertPortrait(v){
+ const w=Number(v?.width),h=Number(v?.height),sar=v?.sample_aspect_ratio;
+ if(!Number.isFinite(w)||!Number.isFinite(h)||w<=0||h<=0||Math.abs(w/h/(9/16)-1)>0.01||sar&&sar!=="1:1"&&sar!=="N/A"&&sar!=="0:1")throw Error("clip_not_native_9_16");
+ for(const raw of [v?.tags?.rotate,...(v?.side_data_list||[]).map(s=>s.rotation)]){
+  if(raw===undefined||raw===null)continue;
+  const n=Number(raw);if(!Number.isFinite(n)||Math.abs(n%360)>0.01)throw Error("clip_rotated");
+ }
+}
+export function assertShortSource(d){if(!Number.isFinite(d)||d<2.8||d>6.25)throw Error("clip_not_3_to_6_seconds");}
+export function shortTiming(d){
+ if(!Number.isFinite(d)||d<=0)throw Error("narration_duration");
+ const seconds=Math.min(6,Math.max(3,Math.ceil((d+0.12)*24)/24));
+ const tempo=d/(seconds-0.12);
+ if(tempo<0.8||tempo>1.25)throw Error("short_scene_narration_needs_resegmentation");
+ return {seconds,tempo:Math.abs(tempo-1)<0.015?1:tempo};
+}
+export function validBatchLayout(id,jobs,scenes){
+ if(!isShortBatch(id))return jobs.length===20&&scenes.length===120;
+ if(jobs.length<1||jobs.length>20||new Set(jobs.map(j=>j.job_id)).size!==jobs.length)return false;
+ if(scenes.some(s=>!jobs.some(j=>j.job_id===s.job_id)))return false;
+ return jobs.every(j=>{const a=scenes.filter(s=>s.job_id===j.job_id).sort((x,y)=>x.idx-y.idx);return a.length>=8&&a.length<=18&&a.every((s,i)=>s.idx===i+1&&s.prompt)&&a.map(s=>s.narration).join(" ")===j.script;});
+}
