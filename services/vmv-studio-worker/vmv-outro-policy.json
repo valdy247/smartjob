@@ -1,0 +1,23 @@
+{
+  "revision": "beach-follow-v1",
+  "status": "owner-approved",
+  "effectiveFrom": "2026-12-14",
+  "scope": [
+    "A",
+    "B",
+    "C",
+    "Cartoon Lab"
+  ],
+  "enabled": true,
+  "until": "owner changes or revokes",
+  "locale": "es",
+  "narration": "Y si llegaste hasta aquí, no te vayas sin seguirme… porque el algoritmo podría no volver a mostrarnos juntos jamás.",
+  "visual": "Persona sentada en la playa al atardecer, mira un teléfono, toca el corazón de Me encanta y luego Seguir, corazón iluminado, cámara tranquila que se aleja hacia el océano.",
+  "camera": "Planos estables, dos cortes motivados, movimientos suaves; no persecución excesiva ni zoom brusco.",
+  "captions": "Sin texto superpuesto en el cierre; conservar las etiquetas diegéticas del teléfono y subtítulos del contenido principal.",
+  "voice": "Usar la misma voz del video principal; para Piper reutilizar locutor local; no cambiar proveedor ni gastar créditos nuevos sin autorización.",
+  "source": "vmv_beach_outro.py",
+  "placement": "Append once, after the original ending; preserve approved main narration.",
+  "delivery": "Verify exact MP4 in private gallery; no automatic publication, GPT Plan approval or Ready for Muse.",
+  "runtimeStatus": "prepared-not-deployed"
+}
