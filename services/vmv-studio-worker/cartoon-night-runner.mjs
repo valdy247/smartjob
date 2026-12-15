@@ -58,7 +58,7 @@ async function submit(sb,b,s){
 }
 async function poll(sb,b,s){
  if(!/^\d+$/.test(s.provider_id||"")){await patchScene(sb,s,{state:"uncertain",error:"missing_provider_id",retry_at:iso(Date.now()+20*60000)});return;}
- let r;try{r=await provider("fetch/"+s.provider_id,{});}catch{await patchScene(sb,s,{next_poll_at:iso(Date.now()+60000)});return;}
+ let r;try{r=await provider("fetch/"+s.provider_id,{});}catch{if(Date.now()-Date.parse(s.submitted_at)>45*60000)await requeue(sb,s,"provider_unreachable_timeout");else await patchScene(sb,s,{next_poll_at:iso(Date.now()+60000)});return;}
  const {http,j}=r,d=providerDisposition(http,j),url=resultUrl(j);
  if(payment(j)||d==="billing"){await hold(sb,b,"billing_or_entitlement");return;}
  if(d==="complete"&&url){await patchScene(sb,s,{state:"download",source_url:url,next_poll_at:null,retry_at:null});return;}
@@ -157,7 +157,7 @@ async function renderJob(sb,b,j,scenes){
   await ff(["-f","concat","-safe","0","-i",path.join(dir,"audio.txt"),"-c","copy",audio]);
   await ff(["-f","concat","-safe","0","-i",path.join(dir,"video.txt"),"-i",audio,"-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","128k","-ar","48000","-t",String(duration),"-movflags","+faststart",final]);
   const p=await probe(final),{v,d}=videoInfo(p),n=(await stat(final)).size;
-  if(v.width!==720||v.height!==1280||!p.streams.some(s=>s.codec_type==="audio")||Math.abs(d-duration)>0.3||n>MAX)throw Error("final_validation_failed");
+  if(v.width!==720||v.height!==1280||!p.streams.some(s=>s.codec_type==="audio")||Math.abs(d-duration)>0.3||n<1024||n>MAX)throw Error("final_validation_failed");
   const sha=hash(await readFile(final));await patchJob(sb,j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
   await uploadVerified(sb,"vmv-viral-media",j.video_id+".mp4",final,sha);await register(sb,j,{sceneCount:6});
  }finally{await rm(dir,{recursive:true,force:true});}
@@ -183,7 +183,9 @@ async function batchTick(sb,b,options){
   if(due){await poll(sb,b,due);return true;}
   const pending=jobs.find(j=>eligible.has(j.job_id)&&readyAt(j)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6);
   if(pending){try{await patchJob(sb,pending,{render_attempts:Number(pending.render_attempts||0)+1});await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch(e){const n=Number(pending.render_attempts||0);await patchJob(sb,pending,{state:n>=3?"blocked":"queued",retry_at:n>=3?null:iso(Date.now()+120000*n),error:String(e.message||"render_or_registration_needs_review").slice(0,200)});}return true;}
-  if(jobs.every(j=>["ready","blocked"].includes(j.state))&&!scenes.some(s=>["processing","download"].includes(s.state))){await patchBatch(sb,b,{state:"finished"});return true;}
+  if(jobs.every(j=>["ready","blocked"].includes(j.state))&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))){await patchBatch(sb,b,{state:"finished",pause_reason:null});return true;}
+  const count=await sb.from("cartoon_night_requests").select("id",{count:"exact",head:true}).eq("batch_id",b.id);fail(count.error);
+  if(count.count>=b.max_submissions&&!scenes.some(s=>["processing","download","uncertain","submitting"].includes(s.state))&&!jobs.some(j=>eligible.has(j.job_id)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6)){await patchBatch(sb,b,{state:"finished",pause_reason:"submission_limit_reached"});return true;}
   if(canSubmit(b,scenes)){const first=jobs.find(j=>eligible.has(j.job_id)&&scenes.some(s=>s.job_id===j.job_id&&s.state==="queued"&&readyAt(s)));const next=first&&scenes.find(s=>s.job_id===first.job_id&&s.state==="queued"&&readyAt(s));if(next)return !!await submit(sb,b,next);}
   return false;
  }finally{options.releaseCommercialSlot();}
@@ -193,6 +195,9 @@ export async function runCartoonNightTick(sb,options){
  if(process.env.VMV_CARTOON_NIGHT_ENABLED!=="true")return {exclusive:false,didWork:false};
  if(options.shouldStop?.())return {exclusive:false,didWork:false};
  const now=iso();
+ // Expired windows never start new requests. Close them durably and report partial results.
+ const expired=await rows(sb.from("cartoon_night_batches").select("*").lte("ends_at",now).in("state",["armed","running","paused"]).order("ends_at").limit(5));
+ for(const old of expired){if(await renew(sb,old))await patchBatch(sb,old,{state:"finished",pause_reason:old.pause_reason||"window_closed"});}
  const matches=await rows(sb.from("cartoon_night_batches").select("*").lte("starts_at",now).gt("ends_at",now).in("state",["armed","running","paused","finished"]).order("starts_at").limit(2));
  if(matches.length===0)return {exclusive:false,didWork:false};
  if(matches.length!==1){console.error("cartoon_overlapping_batches");return {exclusive:true,didWork:false};}
