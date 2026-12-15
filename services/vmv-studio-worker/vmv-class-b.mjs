@@ -11,7 +11,7 @@ import {frame as approvedFrame} from "./vmv-overnight-c1-23.mjs";
 import {MODEL,CONTAINER_HOLD,ledgerSummary,reserveCall,settleCall,sceneCap} from "./vmv-class-b-budget.mjs";
 import {backgroundResponse} from "./vmv-background-response.mjs";
 import {scenePrompt,combineScenes,sceneOutputCap,repairIndices} from "./vmv-scene-program.mjs";
-const PREFIX="vmvclassb1:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
+const PREFIX="vmvclassb1:", FINAL_RETRY_PREFIX="vmvclassb2:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
 const norm=s=>s.trim().replace(/\s+/g," "),hash=b=>createHash("sha256").update(b).digest("hex");
 const run=async(cmd,args,timeout=180000)=>(await exec(cmd,args,{timeout,killSignal:"SIGKILL",maxBuffer:2*1024*1024})).stdout;
 const duration=async f=>Number((await run("ffprobe",["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",f])).trim());
@@ -21,7 +21,7 @@ const validId=(s,p)=>typeof s==="string"&&s.startsWith(p)&&/^[a-zA-Z0-9_-]{10,15
 const message=d=>(d.output||[]).flatMap(o=>o.type==="message"?o.content||[]:[]).filter(c=>c.type==="output_text").map(c=>c.text).join("\n").trim();
 const unFence=s=>s.replace(/^\x60\x60\x60(?:python|py|json)?\s*\n/i,"").replace(/\n\x60\x60\x60\s*$/,"").trim();
 function config(row){
- const c=JSON.parse(row.source_note.slice(PREFIX.length));
+ const prefix=row.source_note.startsWith(FINAL_RETRY_PREFIX)?FINAL_RETRY_PREFIX:PREFIX;const c=JSON.parse(row.source_note.slice(prefix.length));
  if(!c||c.version!==1||c.mode!=="scene-by-scene"||c.model!==MODEL||c.budgetUsd!==.8||c.voice!=="piper-preview"||c.authorized!==true||Object.keys(c).some(k=>!["version","mode","model","budgetUsd","voice","authorized","priorJobId"].includes(k)))throw Error("Invalid paid pilot authorization");
  if(c.priorJobId!==undefined&&(typeof c.priorJobId!=="string"||!/^c1-[0-9]{2}$/.test(c.priorJobId)))throw Error("Invalid prior experiment");
  return c;
@@ -126,15 +126,15 @@ function auditResult(data,total){
 }
 export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shouldStop=()=>false}){
  const table=()=>sb.from("overnight_queue_v1");
- const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").like("source_note",PREFIX+"%").order("position").limit(1);
+ const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").like("source_note","vmvclassb_:%").order("position").limit(1);
  if(q.error)throw Error("Code pilot queue read failed");
- const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;
+ const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;const syncRetry=row.id==="c1-41"&&row.source_note.startsWith(FINAL_RETRY_PREFIX);
  let dir,cid,claimed=false,timeline,stage="start",done=0,total=0,started=0;
  const ledger={model:MODEL,serviceTier:"default",rateVerifiedAt:"2026-12-14",calls:[]};
  const audit={revision:"class-b-v1",startedAt:new Date().toISOString(),baselineVideoId:"d52ddb01-1461-49a2-a57f-1c89859318b0",model:MODEL,pass:false,ledger,visualReviews:[],programs:[],sceneSources:[],sceneStatus:[]},cost=()=>ledgerSummary(ledger);
  const progress=()=>({phase:stage==="voice"?"voice":stage==="render"?"render":stage==="montage"?"montage":stage==="verify"?"verify":"autonomous-code",stage,completed:done,total,programmed:audit.sceneSources.filter(Boolean).length,sceneStatus:audit.sceneStatus,openAiCost:cost(),...(timeline?{duration:timeline.duration}:{})});
  async function save(fields={}){const r=await table().update({autonomous_audit:audit,progress:progress(),updated_at:new Date().toISOString(),...fields}).eq("id",row.id).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("Code pilot checkpoint failed")}
- async function request(label,content,maxOutput,{tool=false,effort="high"}={}){
+ async function request(label,content,maxOutput,{tool=false,effort="high",sync=false}={}){
   if(shouldStop())throw Error("Worker stopping; no paid request sent");
   if(ledger.calls.filter(r=>!r.priorJobId).length>total*2+8)throw Error("Scene recovery call limit");
   if(cid&&Date.now()-started>15*60*1000)throw Error("Sandbox time limit");
@@ -145,7 +145,7 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   const rec={label,...hold,countedInputTokens:count.input_tokens,status:"reserved",at:new Date().toISOString(),tool};
   ledger.calls.push(rec);await save();
   // No retry if submission is ambiguous. Reservations survive worker loss.
-  const data=await backgroundResponse({
+  const data=sync?await (async()=>{const r=await api("/responses",{method:"POST",body:{...common,service_tier:"default",background:false,store:true,reasoning:{effort},max_output_tokens:maxOutput,max_tool_calls:1,tool_choice:"required"},timeout:480000});rec.requestId=r.headers.get("x-request-id");const d=await r.json();rec.responseId=d.id||null;await save();return d;})():await backgroundResponse({
    submit:async()=>{const r=await api("/responses",{method:"POST",body:{...common,service_tier:"default",background:true,store:true,reasoning:{effort},max_output_tokens:maxOutput,...(tool?{max_tool_calls:1,tool_choice:"required"}:{})},timeout:60000});return {data:await r.json(),requestId:r.headers.get("x-request-id")}},
    retrieve:id=>japi("/responses/"+id,{timeout:45000}),
    cancel:id=>japi("/responses/"+id+"/cancel",{method:"POST",timeout:45000}),
@@ -160,6 +160,7 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
  }
  async function execute(label,runner,program,manifest,target,mode){
   const argv=[runner,mode,program,manifest,target],outputs=mode==="all"?[target+".mp4",...Array.from({length:Math.ceil(total/4)},(_,i)=>target+"_preview_"+i+".jpg")]:mode==="preview"?Array.from({length:Math.ceil(total/4)},(_,i)=>target+"_"+i+".jpg"):[target];
+  if(syncRetry)return request(label,[txt("Run exactly one Python tool call. Use subprocess.run([sys.executable]+"+JSON.stringify(argv)+",cwd='/mnt/data',capture_output=True,timeout=360). Print returncode and last 800 chars of stderr. Return links to existing output files: "+JSON.stringify(outputs)+". Do not modify files, call twice, or use any other tool.")],900,{tool:true,effort:"low",sync:true});
   return request(label,[txt("Use Python subprocess only; do not generate or change any animation source. Execute exactly one Python tool call in the existing container. Do not rewrite the design or renderer. First import os, sys, subprocess. Assign argv exactly as given below. Run subprocess.run([sys.executable]+argv,cwd='/mnt/data',stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout="+(mode==="preview"?100:600)+",check=False). Exact argv: "+JSON.stringify(argv)+". Use the exact returned absolute upload paths, not guessed paths. Print subprocess return code, last 2500 characters of stdout/stderr and os.path.getsize for every expected file. If execution fails, include the actual traceback. After execution return Markdown sandbox links to ALL existing output files for export: "+JSON.stringify(outputs)+". No second tool call. Do not display images or source.")],2500,{tool:true,effort:"medium"});
  }
  async function preview(version,runner,program,manifest){
@@ -184,12 +185,12 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   if(claim.error)throw Error("Code pilot claim failed");if(claim.data?.length!==1)return false;claimed=true;
   audit.config=config(row);
   if(audit.config.priorJobId){
-   const secondRecovery=row.id==="c1-40"&&audit.config.priorJobId==="c1-39";if(!secondRecovery&&!(row.id==="c1-39"&&audit.config.priorJobId==="c1-38"))throw Error("Recovery authorization mismatch");
+   const secondRecovery=row.id==="c1-40"&&audit.config.priorJobId==="c1-39";const finalRetry=syncRetry&&audit.config.priorJobId==="c1-40";if(!finalRetry&&!secondRecovery&&!(row.id==="c1-39"&&audit.config.priorJobId==="c1-38"))throw Error("Recovery authorization mismatch");
    const p=await table().select("id,state,script,autonomous_audit").eq("id",audit.config.priorJobId).single();
    const old=p.data?.autonomous_audit,prior=old?.ledger;
-   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-b-v1"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||!Array.isArray(prior.calls)||prior.calls.length!==(secondRecovery?15:14)||!Array.isArray(old.sceneSources)||old.sceneSources.length!==13||old.programs?.length!==13||old.sceneStatus?.length!==13)throw Error("Prior recovery evidence unavailable");
+   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-b-v1"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||!Array.isArray(prior.calls)||prior.calls.length!==(finalRetry?16:secondRecovery?15:14)||!Array.isArray(old.sceneSources)||old.sceneSources.length!==13||old.programs?.length!==13||old.sceneStatus?.length!==13)throw Error("Prior recovery evidence unavailable");
    for(let i=0;i<13;i++){const src=old.sceneSources[i],meta=old.programs.find(x=>x.scene===i+1);if(typeof src!=="string"||!meta||hash(src)!==meta.sha256)throw Error("Prior source integrity "+(i+1));}
-   if(secondRecovery&&(!(prior.container.history?.length===1)||prior.container.history[0]?.deleted!==true||prior.container.history[0]?.sessionPriceUpperUsd!==.03))throw Error("Prior sandbox accounting invalid");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0||(!rec.cost&&!secondRecovery))throw Error("Prior accounting unresolved");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||audit.config.priorJobId});}
+   if(secondRecovery&&(!(prior.container.history?.length===1)||prior.container.history[0]?.deleted!==true||prior.container.history[0]?.sessionPriceUpperUsd!==.03))throw Error("Prior sandbox accounting invalid");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0||(!rec.cost&&!secondRecovery&&!finalRetry))throw Error("Prior accounting unresolved");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||audit.config.priorJobId});}
    audit.sceneSources=[...old.sceneSources];audit.programs=[...old.programs];audit.sceneStatus=[...old.sceneStatus];done=total=13;
    audit.recoveryFrom=audit.config.priorJobId;audit.priorContainer=prior.container;
    if(secondRecovery){
@@ -206,15 +207,17 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
     audit.manualRepair={scene:11,previousSha256:hash(before),sha256:sha,description:"Align rectangle helper with call sites; default clip fill and preserve direct color call."};
     audit.priorDiagnostic=old.priorDiagnostic;
    }
+   if(finalRetry){if(hash(audit.sceneSources[10])!=="4073565e28db79727b9a6ccbe4f1639b5d301b4a068c665e36e6a73cb77cdb82"||old.manualRepair?.scene!==11)throw Error("Corrected scene 11 integrity");audit.manualRepair=old.manualRepair;audit.priorDiagnostic=old.priorDiagnostic;}
    const previous=prior.calls.findLast(x=>x.label==="class-b-full-render");
-   if(!secondRecovery&&validId(previous?.responseId,"resp_")){try{const resp=await japi("/responses/"+previous.responseId+"?include[]=code_interpreter_call.outputs");audit.priorDiagnostic={message:message(resp).slice(0,2000),toolCalls:(resp.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};}catch(e){audit.priorDiagnostic={error:String(e.message).slice(0,200)}}}
+   if(!finalRetry&&!secondRecovery&&validId(previous?.responseId,"resp_")){try{const resp=await japi("/responses/"+previous.responseId+"?include[]=code_interpreter_call.outputs");audit.priorDiagnostic={message:message(resp).slice(0,2000),toolCalls:(resp.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};}catch(e){audit.priorDiagnostic={error:String(e.message).slice(0,200)}}}
    await save();
   }
   if(!process.env.OPENAI_API_KEY)throw Error("OpenAI key unavailable");
   dir=await mkdtemp(path.join(tmpdir(),"vmv-code-pilot-"));stage="voice";
   timeline=await piper(dir,row.script,async(i,n)=>{done=i;total=n;await save()});
   done=0;total=timeline.shots.length;stage="design";
-  ledger.container={reserved:true,reserveUsd:audit.recoveryFrom==="c1-39"?.09:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(audit.priorContainer?{history:[audit.priorContainer]}:{})};await save();
+  ledger.container={reserved:true,reserveUsd:syncRetry?.12:audit.recoveryFrom==="c1-39"?.09:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(audit.priorContainer?{history:[audit.priorContainer]}:{})};await save();
+  if(syncRetry)reserveCall(ledger,1000,900,{tool:true});
   const ref=await reference();
   if(audit.recoveryFrom){if(total!==13||timeline.shots.some((s,i)=>s.narration!==audit.sceneStatus[i]?.narration))throw Error("Recovery narration mismatch");done=total;}else{audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));}
   await save();
@@ -245,10 +248,10 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   stage="render";done=total;await save();
   const response=await execute("class-b-full-render",runner,program,manifest,"/mnt/data/vmv_class_b","all");audit.renderDiagnostic={message:message(response).slice(0,3000),outputs:(response.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};try{const rr=await japi("/responses/"+response.id+"?include[]=code_interpreter_call.outputs");audit.renderDiagnostic.outputs=(rr.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}));}catch{}await save();
   const visual=await getFile(cid,"vmv_class_b.mp4",48000000,response),silent=path.join(dir,"visual.mp4");await writeFile(silent,visual);
-  const sheets=[];for(let i=0;i<Math.ceil(total/4);i++)sheets.push(await getFile(cid,"vmv_class_b_preview_"+i+".jpg",2500000,response));
+  const sheets=[];if(!syncRetry)for(let i=0;i<Math.ceil(total/4);i++)sheets.push(await getFile(cid,"vmv_class_b_preview_"+i+".jpg",2500000,response));
   await close();stage="audit";await save();
   let review;
-  try{review=await assess(1,sheets,ref);}catch(err){review={pass:false,score:0,sceneScores:Array(total).fill(0),blocking:["Independent audit unavailable: "+String(err.message).slice(0,200)],summary:"Owner must review the rendered video."};audit.visualReviews.push({version:1,...review});await save();}
+  try{if(syncRetry)throw Error("Final recovery: budget reserved for render only");review=await assess(1,sheets,ref);}catch(err){review={pass:false,score:0,sceneScores:Array(total).fill(0),blocking:["Independent audit unavailable: "+String(err.message).slice(0,200)],summary:"Owner must review the rendered video."};audit.visualReviews.push({version:1,...review});await save();}
   for(let i=0;i<total;i++)audit.sceneStatus[i]={...audit.sceneStatus[i],status:"rendered",score:review.sceneScores[i]};
   await save();
   const p=await probe(silent),v=p.streams.find(s=>s.codec_type==="video"),d=Number(p.format.duration);
