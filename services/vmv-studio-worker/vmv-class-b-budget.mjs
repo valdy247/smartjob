@@ -22,7 +22,7 @@ export function ledgerSummary(ledger){
   if(r.cost){spent+=r.cost.units;input+=r.cost.input;output+=r.cost.output;cached+=r.cost.cached;reasoning+=r.cost.reasoning;conservative||=r.cost.conservative;}
   else held+=r.reserveUnits||0;
  }
- const container=ledger.container?.reserved?CONTAINER_HOLD:0;
+ const container=ledger.container?.reserved?(ledger.container.history?.length===1&&ledger.container.history[0]?.history?.length===1?900000:CONTAINER_HOLD):0; // three bounded sessions only for the second recovery
  return {currency:"USD",budget:.8,tokenCostUsd:spent/UNIT,unresolvedTokenReserveUsd:held/UNIT,containerReserveUsd:container/UNIT,remainingConservativeUsd:(LIMIT-spent-held-container)/UNIT,inputTokens:input,outputTokens:output,cachedInputTokens:cached,reasoningTokens:reasoning,requests:(ledger.calls||[]).length,pricingConservative:conservative};
 }
 export function reserveCall(ledger,count,maxOutput,{tool=false}={}){
