@@ -1,0 +1,13 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {manifest} from "./cartoon-night-manifest.mjs";
+import {admission,canSubmit,providerDisposition,generationPayload,validateManifest,MODEL} from "./cartoon-night-policy.mjs";
+const start=Date.parse("2026-12-15T03:00:00Z");
+const batch={starts_at:new Date(start).toISOString(),ends_at:new Date(start+8*3600000).toISOString(),state:"armed",billing_verified_at:new Date(start-3600000).toISOString(),max_inflight:2,max_submissions:120};
+test("20 approved unique scripts, 120 scenes, no narration rewrite",()=>assert.equal(validateManifest(manifest),120));
+test("day/night boundary and inactive batch",()=>{assert.equal(admission(batch,start-1),"day");assert.equal(admission(batch,start),"night");assert.equal(admission(batch,start+8*3600000),"day");assert.equal(admission({...batch,state:"draft"},start),"day");});
+test("no work on unverified billing or paused batch",()=>{assert.equal(admission({...batch,billing_verified_at:null},start),"night-hold");assert.equal(admission({...batch,state:"paused"},start),"night-hold");assert.equal(canSubmit({...batch,state:"paused"},[],start),false);});
+test("limit includes uncertain and submitting calls",()=>{assert.equal(canSubmit(batch,[{state:"processing"},{state:"uncertain"}],start),false);assert.equal(canSubmit(batch,[{state:"submitting"}],start),true);assert.equal(canSubmit({...batch,max_inflight:99},Array(3).fill({state:"processing"}),start),false);});
+test("enforces cap and cooldown",()=>{assert.equal(canSubmit(batch,Array(120).fill({state:"stored",submission_count:1}),start),false);assert.equal(canSubmit({...batch,next_submit_at:new Date(start+10000).toISOString()},[],start),false);});
+test("only confirmed fast model and silent footage",()=>{const p=generationPayload(manifest.jobs[0].scenes[0]);assert.equal(p.model_id,MODEL);assert.equal(p.generate_audio,false);assert.equal(p.enhance_prompt,false);assert.throws(()=>generationPayload({...manifest.jobs[0].scenes[0],model:"seedance-2-mini-t2v"}));});
+test("provider billing, rejection, rate, ambiguous acceptance and success classified",()=>{assert.equal(providerDisposition(402,{}),"billing");assert.equal(providerDisposition(200,{status:"error",message:"insufficient wallet balance"}),"billing");assert.equal(providerDisposition(429,{}),"rate");assert.equal(providerDisposition(503,{}),"uncertain");assert.equal(providerDisposition(200,{status:"processing",id:123}),"processing");assert.equal(providerDisposition(200,{status:"processing"}),"uncertain");assert.equal(providerDisposition(200,{status:"success"}),"complete");});
