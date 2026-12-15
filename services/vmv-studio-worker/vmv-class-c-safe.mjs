@@ -11,7 +11,7 @@ import {frame as approvedFrame} from "./vmv-overnight-c1-23.mjs";
 import {MODEL,CONTAINER_HOLD,ledgerSummary,reserveCall,settleCall} from "./vmv-openai-budget.mjs";
 import {backgroundResponse} from "./vmv-background-response.mjs";
 import {scenePrompt,combineScenes,sceneOutputCap,repairIndices} from "./vmv-scene-program.mjs";
-const PREFIX="vmvclassc-safe1:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
+const PREFIX="vmvclassc-safe1:", RECOVERY_PREFIX="vmvclassc-recovery1:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
 const norm=s=>s.trim().replace(/\s+/g," "),hash=b=>createHash("sha256").update(b).digest("hex");
 const run=async(cmd,args,timeout=180000)=>(await exec(cmd,args,{timeout,killSignal:"SIGKILL",maxBuffer:2*1024*1024})).stdout;
 const duration=async f=>Number((await run("ffprobe",["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",f])).trim());
@@ -21,7 +21,8 @@ const validId=(s,p)=>typeof s==="string"&&s.startsWith(p)&&/^[a-zA-Z0-9_-]{10,15
 const message=d=>(d.output||[]).flatMap(o=>o.type==="message"?o.content||[]:[]).filter(c=>c.type==="output_text").map(c=>c.text).join("\n").trim();
 const unFence=s=>s.replace(/^\x60\x60\x60(?:python|py|json)?\s*\n/i,"").replace(/\n\x60\x60\x60\s*$/,"").trim();
 function config(row){
- const c=JSON.parse(row.source_note.slice(PREFIX.length));
+ const recovery=row.source_note.startsWith(RECOVERY_PREFIX),c=JSON.parse(row.source_note.slice(recovery?RECOVERY_PREFIX.length:PREFIX.length));
+ if(recovery){if(row.id!=="c1-44"||c.version!==1||c.mode!=="resume-render"||c.model!==MODEL||c.budgetUsd!==2||c.voice!=="piper-preview"||c.authorized!==true||c.priorJobId!=="c1-43")throw Error("Invalid recovery authorization");return c;}
  if(row.id!=="c1-43"||!c||c.version!==1||c.mode!=="scene-by-scene"||c.model!==MODEL||c.budgetUsd!==2||c.voice!=="piper-preview"||c.authorized!==true||Object.keys(c).some(k=>!["version","mode","model","budgetUsd","voice","authorized","priorJobId"].includes(k)))throw Error("Invalid paid pilot authorization");
  if(c.priorJobId!==undefined&&(typeof c.priorJobId!=="string"||!/^c1-[0-9]{2}$/.test(c.priorJobId)))throw Error("Invalid prior experiment");
  return c;
@@ -126,10 +127,11 @@ function auditResult(data,total){
 }
 export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,shouldStop=()=>false}){
  const table=()=>sb.from("overnight_queue_v1");
- const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").like("source_note",PREFIX+"%").order("position").limit(1);
+ const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").or("source_note.like."+PREFIX+"%,source_note.like."+RECOVERY_PREFIX+"%").order("position").limit(1);
  if(q.error)throw Error("Code pilot queue read failed");
  const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;
- let dir,cid,claimed=false,timeline,stage="start",done=0,total=0,started=0;
+ const recovery=row.id==="c1-44"&&row.source_note.startsWith(RECOVERY_PREFIX);
+ let dir,cid,claimed=false,timeline,stage="start",done=0,total=0,started=0,priorReview;
  const ledger={model:MODEL,serviceTier:"default",rateVerifiedAt:"2026-12-14",calls:[]};
  const audit={revision:"class-c-safe-v1",model:MODEL,pass:false,ledger,visualReviews:[],programs:[],sceneSources:[],sceneStatus:[]},cost=()=>ledgerSummary(ledger);
  const progress=()=>({phase:stage==="voice"?"voice":stage==="render"?"render":stage==="montage"?"montage":stage==="verify"?"verify":"autonomous-code",stage,completed:done,total,programmed:audit.sceneSources.filter(Boolean).length,sceneStatus:audit.sceneStatus,openAiCost:cost(),...(timeline?{duration:timeline.duration}:{})});
@@ -194,14 +196,20 @@ export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,
   const claim=await table().update({state:"working",attempts:(row.attempts||0)+1,failure:null,autonomous_audit:audit,progress:progress(),updated_at:new Date().toISOString()}).eq("id",row.id).eq("state","pending").eq("source_note",row.source_note).select("id");
   if(claim.error)throw Error("Code pilot claim failed");if(claim.data?.length!==1)return false;claimed=true;
   audit.config=config(row);
-  if(audit.config.priorJobId){const p=await table().select("id,state,script,autonomous_audit").eq("id",audit.config.priorJobId).single();if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script))throw Error("Prior experiment not confirmed");const prior=p.data.autonomous_audit?.ledger;if(!prior||prior.model!==MODEL||!Array.isArray(prior.calls)||prior.calls.length===0||prior.container?.state!=="not-created")throw Error("Prior accounting unavailable");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0)throw Error("Invalid prior reservation");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||p.data.id});}await save();}
+  if(recovery){
+   const p=await table().select("id,state,script,autonomous_audit").eq("id","c1-43").single(),old=p.data?.autonomous_audit,prior=old?.ledger;
+   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-c-safe-v1"||old.error!=="fetch failed"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||prior.calls?.length!==17||old.sceneSources?.length!==10||old.sceneStatus?.length!==10||old.renderDiagnostics?.length!==2||old.visualReviews?.length!==2)throw Error("Recovery evidence mismatch");
+   for(let i=0;i<10;i++){const src=old.sceneSources[i],meta=old.programs.findLast(x=>x.scene===i+1);if(typeof src!=="string"||!meta||hash(src)!==meta.sha256)throw Error("Source hash mismatch "+(i+1));}
+   for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0)throw Error("Prior accounting invalid");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:"c1-43"});}
+   audit.sceneSources=[...old.sceneSources];audit.programs=[...old.programs];audit.sceneStatus=[...old.sceneStatus];audit.visualReviews=[...old.visualReviews];audit.renderDiagnostics=[...old.renderDiagnostics];priorReview=old.visualReviews.at(-1);audit.recoveryFrom="c1-43";audit.priorContainer=prior.container;done=total=10;ledger.container={reserved:true,reserveUsd:.12,memory:"1g",network:"disabled",state:"not-created",history:[prior.container]};await save();
+  }else if(audit.config.priorJobId){const p=await table().select("id,state,script,autonomous_audit").eq("id",audit.config.priorJobId).single();if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script))throw Error("Prior experiment not confirmed");const prior=p.data.autonomous_audit?.ledger;if(!prior||prior.model!==MODEL||!Array.isArray(prior.calls)||prior.calls.length===0||prior.container?.state!=="not-created")throw Error("Prior accounting unavailable");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0)throw Error("Invalid prior reservation");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||p.data.id});}await save();}
   if(!process.env.OPENAI_API_KEY)throw Error("OpenAI key unavailable");
   dir=await mkdtemp(path.join(tmpdir(),"vmv-code-pilot-"));stage="voice";
   timeline=await piper(dir,row.script,async(i,n)=>{done=i;total=n;await save()});
   done=0;total=timeline.shots.length;stage="design";
-  ledger.container={reserved:true,reserveUsd:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created"};await save();
-  const ref=await reference();
-  audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));
+  ledger.container={reserved:true,reserveUsd:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(recovery?{history:[audit.priorContainer]}:{})};await save();
+  const ref=recovery?null:await reference();
+  if(recovery){if(total!==10||timeline.frames!==1000||timeline.shots.some((s,i)=>s.narration!==audit.sceneStatus[i]?.narration))throw Error("Recovery timeline mismatch");done=total;reserveCall(ledger,1800,900,{tool:true});}else{audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));}
   await save();
   async function programScene(i,feedback=""){
    stage=feedback?"repair":"design";
@@ -218,16 +226,33 @@ export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,
    audit.sceneStatus[i]={...audit.sceneStatus[i],status:"code-saved",version:feedback?2:1};
    done=audit.sceneSources.filter(Boolean).length;await save();
   }
-  for(let i=0;i<total;i++)await programScene(i);
+  if(!recovery)for(let i=0;i<total;i++)await programScene(i);
   let source=combineScenes(audit.sceneSources);
   stage="sandbox-create";await save();
   const c=await japi("/containers",{method:"POST",body:{name:"vmv-private-"+row.id,memory_limit:"1g",network_policy:{type:"disabled"},expires_after:{anchor:"last_active_at",minutes:20}},timeout:60000});
   if(validId(c.id,"cntr_")){cid=c.id;started=Date.now();ledger.container.id=cid;ledger.container.state="created";ledger.container.createdAt=new Date(started).toISOString();await save()}
   if(!cid||c.memory_limit!=="1g"||c.network_policy?.type!=="disabled")throw Error("Sandbox isolation not confirmed");
   const runner=await put(cid,"vmv-code-render.py",await readFile(new URL("./vmv-code-render.py",import.meta.url)));
+  const silent=path.join(dir,"visual.mp4");let review;
+  if(recovery){
+   stage="render";done=total;audit.renderParts=[];await save();
+   const parts=[];
+   for(let start=0;start<total;start+=5){
+    const end=Math.min(total,start+5),part=start/5,shots=timeline.shots.slice(start,end),count=shots.reduce((n,s)=>n+s.frames,0);
+    const manifest=await put(cid,"vmv-recover-"+part+".json",JSON.stringify({fps:FPS,shots:shots.map(s=>({frames:s.frames}))}));
+    const program=await put(cid,"vmv-recover-"+part+".py",combineScenes(audit.sceneSources.slice(start,end)));
+    const name="vmv_recover_"+part+".mp4",target="/mnt/data/"+name;
+    const response=await request("recovery-render-part-"+part,[txt("Run exactly one Python tool call. import sys,subprocess; use subprocess.run([sys.executable]+"+JSON.stringify([runner,"render",program,manifest,target])+",cwd='/mnt/data',capture_output=True,timeout=180). Print returncode and last 800 chars of stderr. Return a link to "+target+". Do not modify files or call another tool.")],900,{tool:true,effort:"low"});
+    audit.renderDiagnostics.push({label:"recovery-render-part-"+part,message:message(response).slice(0,2000)});await save();
+    const visual=await getFile(cid,name,24000000,response),file=path.join(dir,"part-"+part+".mp4");await writeFile(file,visual);
+    const p=await probe(file),v=p.streams.find(s=>s.codec_type==="video");if(!v||v.width!==540||v.height!==960||p.streams.some(s=>s.codec_type!=="video")||Math.abs(Number(p.format.duration)-count/FPS)>.13||v.nb_frames&&Number(v.nb_frames)!==count)throw Error("Recovery part timeline mismatch "+part);
+    audit.renderParts.push({part,frames:count,bytes:visual.length,sha256:hash(visual)});parts.push(file);await save();
+   }
+   const list=path.join(dir,"parts.txt");await writeFile(list,parts.map(f=>"file '"+f+"'").join("\n"));await run("ffmpeg",["-y","-v","error","-f","concat","-safe","0","-i",list,"-c","copy",silent]);review=priorReview;
+  }else{
   const manifest=await put(cid,"vmv-manifest.json",JSON.stringify({fps:FPS,shots:timeline.shots.map(s=>({frames:s.frames}))}));
   let program=await put(cid,"vmv-design-v1.py",source),version=1;
-  let sheets,review,runtimeRepaired=false;
+  let sheets,runtimeRepaired=false;
   try{sheets=await preview(version,runner,program,manifest);}catch(e){
    const i=e.sceneIndex;
    if(!Number.isInteger(i)||i<0||i>=total||cost().remainingConservativeUsd<.53)throw e;
@@ -253,7 +278,8 @@ export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,
   await save();
   stage="render";done=total;await save();
   const response=await execute("full-render-execution",runner,program,manifest,"/mnt/data/vmv_visual.mp4","render");
-  const visual=await getFile(cid,"vmv_visual.mp4",48000000,response),silent=path.join(dir,"visual.mp4");await writeFile(silent,visual);
+  const visual=await getFile(cid,"vmv_visual.mp4",48000000,response);await writeFile(silent,visual);
+  }
   const p=await probe(silent),v=p.streams.find(s=>s.codec_type==="video"),d=Number(p.format.duration);
   if(!v||v.width!==540||v.height!==960||p.streams.some(s=>s.codec_type!=="video")||!Number.isFinite(d)||Math.abs(d-timeline.duration)>.13)throw Error("Sandbox visual timeline validation failed");
   if(v.nb_frames&&Number(v.nb_frames)!==timeline.frames)throw Error("Sandbox visual frame count mismatch");
@@ -265,7 +291,7 @@ export async function runClassCSafe(sb,{tryCommercialSlot,releaseCommercialSlot,
   const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("Final MP4 size");
   const id=randomUUID(),sha=hash(bytes),media=sb.storage.from("vmv-viral-media");
   const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("MP4 upload failed");
-  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Narrative Lab",productionClass:"C",bytes:bytes.length,duration:fd,width:720,height:1280,fps:FPS,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:timeline.exact,shotCount:total,directorMode:"class-c-safe-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:false,tags:[]},p_download_key:randomUUID()+randomUUID()});
+  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Narrative Lab",productionClass:"C",...(recovery?{recoveryFrom:"c1-43",renderParts:audit.renderParts}:{}),bytes:bytes.length,duration:fd,width:720,height:1280,fps:FPS,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:timeline.exact,shotCount:total,directorMode:"class-c-safe-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:false,tags:[]},p_download_key:randomUUID()+randomUUID()});
   if(reg.error)throw Error("MP4 registration failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);
   stage="ready";audit.pass=review.pass;await save({state:"review",video_id:reg.data.id,failure:null,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:"piper-preview",productionClass:"C",narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,openAiCost:cost()}});
   console.log("vmv_code_pilot_ready",row.id,reg.data.id,JSON.stringify(cost()));return true;
