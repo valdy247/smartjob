@@ -15,6 +15,7 @@ import {prepare2D} from "./vmv-2d-director.mjs";
 import {runCodePilot} from "./vmv-code-pilot.mjs";
 import {runClassB} from "./vmv-class-b.mjs";
 import {runClassCSafe} from "./vmv-class-c-safe.mjs";
+import {drainProductionEmails} from "./vmv-production-emails.mjs";
 import {DYNAMIC_PREFIX,DYNAMIC_REVISION,isDynamicRow,readDirectorConfig} from "./vmv-director-config.mjs";
 import {compile2D,REVISION as REVISION_2D} from "./vmv-2d-scene.mjs";
 import {BRIAN_C,wordsFromAlignment} from "./directed-render.mjs";
@@ -136,6 +137,7 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  while(!shouldStop()){
   try{
+   await drainProductionEmails(sb).catch(e=>console.error("vmv_production_email_error",String(e.message).slice(0,120)));
    const final=await sb.from("overnight_queue_v1").select("id,title,script,format,state,attempts,failure,autonomous_plan,autonomous_audit").eq("id",WATER_FINAL).eq("state","failed").eq("failure",WATER_MARK).limit(1);
    if(final.error)throw Error("Final voice queue read failed");
    if(final.data?.length){const mod=await import("./vmv-overnight-c1-23.mjs");await renderJob(sb,final.data[0],mod,{tryCommercialSlot,releaseCommercialSlot});continue;}
