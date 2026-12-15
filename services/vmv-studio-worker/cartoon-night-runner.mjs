@@ -9,7 +9,7 @@ import {Readable,Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
 import path from "node:path";
 import {tmpdir} from "node:os";
-import {MODEL,VOICE_MODEL,CLIP_BUCKET,admission,canSubmit,providerDisposition,generationPayload} from "./cartoon-night-policy.mjs";
+import {MODEL,VOICE_MODEL,CLIP_BUCKET,admission,canSubmit,providerDisposition,generationPayload,retrySeconds,nextSceneState,readyAt} from "./cartoon-night-policy.mjs";
 const exec=promisify(execFile), TOKEN=randomUUID(), MAX=50*1024*1024;
 const FFMPEG=["-nostdin","-hide_banner","-loglevel","error","-y","-threads","1","-filter_threads","1"];
 const iso=(ms=Date.now())=>new Date(ms).toISOString();
@@ -29,30 +29,42 @@ async function provider(endpoint,payload){
  if(!key)throw Error("modelslab_key_missing");
  const response=await fetch("https://modelslab.com/api/v7/video-fusion/"+endpoint,{method:"POST",headers:{"Content-Type":"application/json",key},body:JSON.stringify({key,...payload}),redirect:"error",signal:AbortSignal.timeout(45000)});
  let j={};try{j=await response.json();}catch{}
- return {http:response.status,j,retry:Math.max(30,Math.min(300,Number(response.headers.get("retry-after")||j.retry_after)||60))};
+ return {http:response.status,j,retry:retrySeconds(response.headers,j),remaining:response.headers.get("ratelimit-remaining")??response.headers.get("x-ratelimit-remaining")};
 }
+async function receipt(sb,id,disposition,provider_id=null){
+ const r=await sb.from("cartoon_night_requests").update({disposition,provider_id}).eq("id",id).select("id");
+ fail(r.error);if(r.data?.length!==1)throw Error("cartoon_request_receipt_lost");
+}
+async function cooldown(sb,b,r){if(r.remaining!==null&&Number(r.remaining)===0||providerDisposition(r.http,r.j)==="rate")await patchBatch(sb,b,{next_submit_at:iso(Math.max(Date.parse(b.next_submit_at)||0,Date.now()+r.retry*1000))});}
+async function requeue(sb,s,reason){await patchScene(sb,s,{...nextSceneState(s,Date.now(),reason),source_url:null,next_poll_at:null});}
 async function submit(sb,b,s){
  if(!process.env.MODELSLAB_API_KEY){await hold(sb,b,"modelslab_key_missing");return;}
- await patchScene(sb,s,{state:"submitting",submission_count:1,error:null});
+ const reserved=await sb.rpc("reserve_cartoon_night_request",{p_batch:b.id,p_job:s.job_id,p_idx:s.idx,p_token:TOKEN});
+ fail(reserved.error);if(!reserved.data)return false;const requestId=reserved.data;
+ const fresh=(await rows(sb.from("cartoon_night_scenes").select("*").eq("batch_id",s.batch_id).eq("job_id",s.job_id).eq("idx",s.idx).limit(1)))[0];
+ if(!fresh||fresh.state!=="submitting")throw Error("cartoon_reservation_lost");Object.assign(s,fresh);
  let r;
  try{r=await provider("text-to-video",generationPayload({prompt:s.prompt,seconds:10,model:MODEL}));}
- catch{await patchScene(sb,s,{state:"uncertain",error:"submission_result_unknown"});await hold(sb,b,"reconcile_unknown_submission");return;}
+ catch{await receipt(sb,requestId,"uncertain");await patchScene(sb,s,{state:"uncertain",error:"submission_result_unknown",retry_at:iso(Date.now()+20*60000)});return true;}
  const {http,j}=r,id=/^\d+$/.test(String(j.id))?String(j.id):null,d=providerDisposition(http,j),url=resultUrl(j);
- if(payment(j)||d==="billing"){await patchScene(sb,s,{state:id?"processing":"failed",provider_id:id,error:"billing_or_entitlement",next_poll_at:iso(Date.now()+60000)});await hold(sb,b,"billing_or_entitlement");return;}
- if(d==="rate"&&!id){await patchScene(sb,s,{state:"queued",submission_count:0,error:"rate_limited"});await patchBatch(sb,b,{next_submit_at:iso(Date.now()+r.retry*1000)});return;}
- if(d==="complete"&&url){await patchScene(sb,s,{state:"download",provider_id:id,source_url:url});return;}
- if((d==="processing"||d==="complete")&&id){await patchScene(sb,s,{state:"processing",provider_id:id,next_poll_at:iso(Date.now()+30000)});return;}
- if(d==="failed"){await patchScene(sb,s,{state:"failed",provider_id:id,error:"provider_rejected"});return;}
- await patchScene(sb,s,{state:"uncertain",provider_id:id,error:"submission_result_unknown"});await hold(sb,b,"reconcile_unknown_submission");
+ await receipt(sb,requestId,payment(j)?"billing":d,id);
+ if(payment(j)||d==="billing"){await patchScene(sb,s,{state:id?"processing":"failed",provider_id:id,error:"billing_or_entitlement",next_poll_at:iso(Date.now()+60000)});await hold(sb,b,"billing_or_entitlement");return true;}
+ await cooldown(sb,b,r);
+ if(d==="rate"&&!id){await patchScene(sb,s,{state:"queued",submission_count:Math.max(0,s.submission_count-1),retry_at:iso(Date.now()+r.retry*1000),error:"rate_limited"});return true;}
+ if(d==="complete"&&url){await patchScene(sb,s,{state:"download",provider_id:id,source_url:url,retry_at:null});return true;}
+ if(id&&d!=="failed"){await patchScene(sb,s,{state:"processing",provider_id:id,next_poll_at:iso(Date.now()+30000)});return true;}
+ if(d==="failed"){await patchScene(sb,s,{provider_id:id,...nextSceneState(s,Date.now(),"provider_rejected")});return true;}
+ await patchScene(sb,s,{state:"uncertain",provider_id:id,error:"submission_result_unknown",retry_at:iso(Date.now()+20*60000)});return true;
 }
 async function poll(sb,b,s){
- if(!/^\d+$/.test(s.provider_id||"")){await patchScene(sb,s,{state:"uncertain",error:"missing_provider_id"});await hold(sb,b,"reconcile_unknown_submission");return;}
+ if(!/^\d+$/.test(s.provider_id||"")){await patchScene(sb,s,{state:"uncertain",error:"missing_provider_id",retry_at:iso(Date.now()+20*60000)});return;}
  let r;try{r=await provider("fetch/"+s.provider_id,{});}catch{await patchScene(sb,s,{next_poll_at:iso(Date.now()+60000)});return;}
  const {http,j}=r,d=providerDisposition(http,j),url=resultUrl(j);
  if(payment(j)||d==="billing"){await hold(sb,b,"billing_or_entitlement");return;}
- if(d==="complete"&&url){await patchScene(sb,s,{state:"download",source_url:url,next_poll_at:null});return;}
- if(d==="failed"){await patchScene(sb,s,{state:"failed",error:"provider_failed"});return;}
- if(d==="rate")await patchBatch(sb,b,{next_submit_at:iso(Date.now()+r.retry*1000)});
+ if(d==="complete"&&url){await patchScene(sb,s,{state:"download",source_url:url,next_poll_at:null,retry_at:null});return;}
+ if(d==="failed"){await requeue(sb,s,"provider_failed");return;}
+ if(d==="rate")await cooldown(sb,b,r);
+ if(Date.now()-Date.parse(s.submitted_at)>45*60000){await requeue(sb,s,"provider_generation_timeout");return;}
  await patchScene(sb,s,{next_poll_at:iso(Date.now()+(d==="rate"?r.retry:45)*1000)});
 }
 async function fetchFile(url,file,valid){
@@ -78,7 +90,7 @@ async function uploadVerified(sb,bucket,obj,file,sha){
 async function storeClip(sb,s){
  const dir=await mkdtemp(path.join(tmpdir(),"cartoon-clip-"));
  try{
-  const object=s.artifact_path||s.batch_id+"/"+s.job_id+"/"+s.idx+".mp4",f=path.join(dir,"clip.mp4");
+  const object=s.artifact_path||s.batch_id+"/"+s.job_id+"/"+s.idx+"-"+s.submission_count+".mp4",f=path.join(dir,"clip.mp4");
   // Recover an already-uploaded clip first, without regenerating or requiring a live provider link.
   if(s.artifact_sha){try{await storageFile(sb,CLIP_BUCKET,object,f);if(hash(await readFile(f))!==s.artifact_sha)throw Error("clip_hash_mismatch");videoInfo(await probe(f));await patchScene(sb,s,{state:"stored",source_url:null});return;}catch{await rm(f,{force:true});}}
   await fetchFile(s.source_url,f,isProviderUrl);const {v}=videoInfo(await probe(f));if(v.height<=v.width)throw Error("clip_not_vertical");
@@ -119,7 +131,10 @@ async function renderJob(sb,b,j,scenes){
    try{await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",old);found=true;}catch{}
    if(found){if(hash(await readFile(old))!==j.final_sha)throw Error("final_hash_conflict");const p=await probe(old);videoInfo(p);if(!p.streams.some(x=>x.codec_type==="audio"))throw Error("final_audio_missing");await register(sb,j,{});return;}
    // Cannot distinguish missing object from an unavailable storage service. Block, do not re-upload a different MP4.
-   throw Error("reconcile_reserved_final");
+   const lookup=await sb.storage.from("vmv-viral-media").list("",{search:j.video_id+".mp4",limit:10});
+   if(lookup.error||lookup.data?.some(x=>x.name===j.video_id+".mp4"))throw Error("reconcile_reserved_final");
+   if(!Array.isArray(lookup.data))throw Error("storage_lookup_unconfirmed");
+   await patchJob(sb,j,{video_id:null,final_sha:null,final_bytes:null,duration:null});
   }
   await patchJob(sb,j,{state:"rendering"});
   const ordered=[...scenes].sort((a,c)=>a.idx-c.idx);if(ordered.length!==6||ordered.map(s=>s.narration).join(" ")!==j.script)throw Error("narration_manifest_changed");
@@ -156,20 +171,20 @@ async function batchTick(sb,b,options){
   const jobs=await rows(sb.from("cartoon_night_jobs").select("*").eq("batch_id",b.id).order("position"));
   const scenes=await rows(sb.from("cartoon_night_scenes").select("*").eq("batch_id",b.id).order("idx"));
   if(jobs.length!==20||scenes.length!==120){await hold(sb,b,"invalid_manifest");return false;}
-  if(scenes.some(s=>s.state==="submitting")){for(const s of scenes.filter(s=>s.state==="submitting"))await patchScene(sb,s,{state:"uncertain",error:"interrupted_submission"});await hold(sb,b,"reconcile_unknown_submission");return false;}
-  if(scenes.some(s=>s.state==="uncertain")){await hold(sb,b,"reconcile_unknown_submission");return false;}
+  for(const s of scenes.filter(s=>s.state==="submitting"))await patchScene(sb,s,{state:"uncertain",error:"interrupted_submission",retry_at:iso(Date.now()+20*60000)});
+  for(const s of scenes.filter(s=>s.state==="uncertain"&&readyAt(s))){if(s.provider_id)await patchScene(sb,s,{state:"processing",next_poll_at:iso(),retry_at:null});else await requeue(sb,s,"unknown_submission_retry_after_grace");}
   const state=admission(b);if(state!=="night")return false;
   if(b.state==="armed"){try{await ensureVoice();}catch{await hold(sb,b,"local_voice_unavailable");return false;}await patchBatch(sb,b,{state:"running"});}
   for(const j of jobs){if(j.state==="queued"&&scenes.some(s=>s.job_id===j.job_id&&s.state==="failed"))await patchJob(sb,j,{state:"blocked",error:"scene_failed"});}
   const eligible=new Set(jobs.filter(j=>!["ready","blocked"].includes(j.state)).map(j=>j.job_id));
-  const downloading=scenes.find(s=>s.state==="download");
-  if(downloading){try{await storeClip(sb,downloading);}catch{await hold(sb,b,"clip_download_or_storage_failed");}return true;}
+  const downloading=scenes.find(s=>s.state==="download"&&readyAt(s));
+  if(downloading){try{await storeClip(sb,downloading);}catch{const n=Number(downloading.download_attempts||0)+1;const delay=iso(Date.now()+Math.min(600000,60000*n));if(n>=4){await requeue(sb,downloading,"clip_download_or_storage_failed");}else if(downloading.provider_id){await patchScene(sb,downloading,{state:"processing",download_attempts:n,next_poll_at:delay,error:"refresh_provider_url"});}else{await patchScene(sb,downloading,{download_attempts:n,retry_at:delay,error:"clip_download_retry"});}}return true;}
   const due=scenes.find(s=>s.state==="processing"&&(!s.next_poll_at||Date.parse(s.next_poll_at)<=Date.now()));
   if(due){await poll(sb,b,due);return true;}
-  const pending=jobs.find(j=>eligible.has(j.job_id)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6);
-  if(pending){try{await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch{await patchJob(sb,pending,{state:"blocked",error:"render_or_registration_needs_review"});}return true;}
+  const pending=jobs.find(j=>eligible.has(j.job_id)&&readyAt(j)&&scenes.filter(s=>s.job_id===j.job_id&&s.state==="stored").length===6);
+  if(pending){try{await patchJob(sb,pending,{render_attempts:Number(pending.render_attempts||0)+1});await renderJob(sb,b,pending,scenes.filter(s=>s.job_id===pending.job_id));}catch(e){const n=Number(pending.render_attempts||0);await patchJob(sb,pending,{state:n>=3?"blocked":"queued",retry_at:n>=3?null:iso(Date.now()+120000*n),error:String(e.message||"render_or_registration_needs_review").slice(0,200)});}return true;}
   if(jobs.every(j=>["ready","blocked"].includes(j.state))&&!scenes.some(s=>["processing","download"].includes(s.state))){await patchBatch(sb,b,{state:"finished"});return true;}
-  if(canSubmit(b,scenes)){const first=jobs.find(j=>eligible.has(j.job_id)&&scenes.some(s=>s.job_id===j.job_id&&s.state==="queued"));const next=first&&scenes.find(s=>s.job_id===first.job_id&&s.state==="queued");if(next){await submit(sb,b,next);return true;}}
+  if(canSubmit(b,scenes)){const first=jobs.find(j=>eligible.has(j.job_id)&&scenes.some(s=>s.job_id===j.job_id&&s.state==="queued"&&readyAt(s)));const next=first&&scenes.find(s=>s.job_id===first.job_id&&s.state==="queued"&&readyAt(s));if(next)return !!await submit(sb,b,next);}
   return false;
  }finally{options.releaseCommercialSlot();}
 }
