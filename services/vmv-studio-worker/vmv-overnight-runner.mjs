@@ -141,10 +141,11 @@ export async function runOvernightQueue({tryCommercialSlot,releaseCommercialSlot
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  while(!shouldStop()){
   try{
+   await drainProductionEmails(sb).catch(e=>console.error("vmv_production_email_error",String(e.message).slice(0,120)));
    const deliveryRoot=await deliverySpool();
    if(tryCommercialSlot()){try{await drainGalleryDeliveries(sb,deliveryRoot);}finally{releaseCommercialSlot();}}
    await requireDeliveryCapacity(deliveryRoot);
-   await drainProductionEmails(sb).catch(e=>console.error("vmv_production_email_error",String(e.message).slice(0,120)));
+
    // Existing daytime production is never interrupted: this check runs between jobs.
    if(process.env.VMV_CARTOON_NIGHT_ENABLED==="true"){
     const night=await runCartoonNightTick(sb,{tryCommercialSlot,releaseCommercialSlot,shouldStop});
