@@ -22,9 +22,10 @@ export function ledgerSummary(ledger){
   if(r.cost){spent+=r.cost.units;input+=r.cost.input;output+=r.cost.output;cached+=r.cost.cached;reasoning+=r.cost.reasoning;conservative||=r.cost.conservative;}
   else held+=r.reserveUnits||0;
  }
- const depth=(x,n=0)=>{if(!x||n>3)throw Error("Class B sandbox session limit");if(!x.history?.length)return 1;if(x.history.length!==1||x.history[0]?.deleted!==true||x.history[0]?.sessionPriceUpperUsd!==.03)throw Error("Prior sandbox accounting invalid");return 1+depth(x.history[0],n+1);};
+ const depth=(x,n=0)=>{if(!x||n>(ledger.finalVoice===true?4:3))throw Error("Class B sandbox session limit");if(!x.history?.length)return 1;if(x.history.length!==1||x.history[0]?.deleted!==true||x.history[0]?.sessionPriceUpperUsd!==.03)throw Error("Prior sandbox accounting invalid");return 1+depth(x.history[0],n+1);};
  const container=ledger.container?.reserved?Math.max(CONTAINER_HOLD,300000*depth(ledger.container)):0; // maximum four bounded 1GB sessions
- return {currency:"USD",budget:.8,tokenCostUsd:spent/UNIT,unresolvedTokenReserveUsd:held/UNIT,containerReserveUsd:container/UNIT,remainingConservativeUsd:(LIMIT-spent-held-container)/UNIT,inputTokens:input,outputTokens:output,cachedInputTokens:cached,reasoningTokens:reasoning,requests:(ledger.calls||[]).length,pricingConservative:conservative};
+ const limit=ledger.finalVoice===true?8500000:LIMIT;
+ return {currency:"USD",budget:limit/UNIT,tokenCostUsd:spent/UNIT,unresolvedTokenReserveUsd:held/UNIT,containerReserveUsd:container/UNIT,remainingConservativeUsd:(limit-spent-held-container)/UNIT,inputTokens:input,outputTokens:output,cachedInputTokens:cached,reasoningTokens:reasoning,requests:(ledger.calls||[]).length,pricingConservative:conservative};
 }
 export function reserveCall(ledger,count,maxOutput,{tool=false}={}){
  n(count,"counted input");n(maxOutput,"maximum output");
