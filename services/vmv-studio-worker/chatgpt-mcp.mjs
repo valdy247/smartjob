@@ -1,4 +1,5 @@
 import {ROOM_TOOLS,readRoom,sendRoom} from "./creative-room.mjs";
+import {validateGeneratedImport,assertGeneratedImport} from "./cartoon-gallery-import.mjs";
 // Private, single-owner VMV Viral MCP bridge. Production requires separate owner consent; no Facebook publishing tools.
 import {createMuseBridge} from "./muse-gallery-mcp.mjs";
 import {randomBytes,randomUUID,createHmac,createHash,timingSafeEqual} from "node:crypto";
@@ -124,6 +125,7 @@ for(const tool of tools){
   tool._meta={...tool._meta,ui:{resourceUri:PROGRESS_URI,visibility:["model"]},"openai/outputTemplate":PROGRESS_URI,"openai/toolInvocation/invoking":tool.name!=="vmv_get_video_status"?"Iniciando producción":"Consultando video","openai/toolInvocation/invoked":"Producción en vivo"};
  }
 }
+tools.push(directedTool("vmv_import_generated_video","Guardar video de Cartoon Lab","Guarda directamente un MP4 terminado en un sandbox temporal de Vercel creado para Cartoon Lab. Requiere URL temporal HTTPS, SHA-256 y tamaño exactos obtenidos del montaje. No uses este método para archivos de ChatGPT, no publica ni programa, y reutiliza el hash para evitar duplicados. Requiere permiso de producción.",{properties:{url:{type:"string",maxLength:300},sha256:{type:"string",pattern:"^[a-f0-9]{64}$"},bytes:{type:"integer",minimum:1024,maximum:MAX},title:{type:"string",minLength:1,maxLength:160},description:{type:"string",maxLength:5000}},required:["url","sha256","bytes","title"]}));
 const pollTool=directedTool("vmv_poll_video_progress","Actualizar progreso del video","Consulta una producción existente y devuelve el enlace privado solo si está terminada. No genera, aprueba ni publica.",{properties:{id:{type:"string",format:"uuid"}},required:["id"]},true);
 pollTool._meta={...pollTool._meta,ui:{visibility:["app"]},"openai/visibility":"private","openai/widgetAccessible":true};
 tools.push(pollTool);
@@ -150,7 +152,7 @@ function result(data,isError=false){return {content:[{type:"text",text:JSON.stri
 function fileUrl(s){if(typeof s!=="string"||s.length>12000)throw Error("No se recibió un enlace temporal válido");let u;try{u=new URL(s);}catch{throw Error("No se recibió un enlace temporal válido");}const h=u.hostname.toLowerCase();if(u.protocol!=="https:"||u.port||u.username||u.password)throw Error("El enlace de archivo no cumple las condiciones HTTPS de seguridad");if(!(h==="oaiusercontent.com"||h.endsWith(".oaiusercontent.com")||(h==="oaisdmntprcentralus.blob.core.windows.net"&&Boolean(u.searchParams.get("sig"))&&Boolean(u.searchParams.get("se"))&&Boolean(u.searchParams.get("sp")?.includes("r")))||h==="files.openai.com"||h==="files.chatgpt.com"||h==="chatgpt.com"&&u.pathname.startsWith("/backend-api/estuary/content"))){console.info("[vmv-import] blocked_host="+h.slice(0,200));throw Error("El enlace de archivo no pertenece a un dominio de archivos autorizado de OpenAI (host: "+h.slice(0,160)+")");}return u;}
 let importing=false;
 async function removeOwnMedia(id,dbHeaders){try{await fetch(process.env.VMV_SUPABASE_URL+"/storage/v1/object/vmv-viral-media/"+id+".mp4",{method:"DELETE",headers:dbHeaders(),signal:AbortSignal.timeout(15000),redirect:"error"});}catch{}}
-async function importVideo(a,ctx){
+async function importVideo(a,ctx,generated=null){
  const f=normalizeFile(a?.file),title=typeof a?.title==="string"?a.title.trim():"",caption=a?.description===undefined?"":a.description,category=a?.category===undefined?"":a.category;
  if(!title||title.length>160||typeof caption!=="string"||caption.length>5000||typeof category!=="string"||category.length>100)throw Error("Adjunta un MP4 real y un título válido");
  console.info("[vmv-import] input="+typeof a?.file+" id="+Boolean(f.file_id)+" url="+Boolean(f.download_url));
@@ -158,7 +160,7 @@ async function importVideo(a,ctx){
  // The authorized download URL, not the opaque optional file identifier, grants access. The content hash identifies the imported asset.
  if(f.mime_type&& !["video/mp4","application/octet-stream"].includes(f.mime_type))throw Error("Solo se admiten archivos MP4");
  if(f.file_name&& !/\.mp4$/i.test(f.file_name))throw Error("Solo se admiten archivos MP4");
- const u=fileUrl(f.download_url);if(importing)throw Error("Ya hay una importación en curso; inténtalo después");importing=true;
+ const u=generated?generated.url:fileUrl(f.download_url);if(importing)throw Error("Ya hay una importación en curso; inténtalo después");importing=true;
  let dir,id,stored=false,registrationAttempted=false;
  try{
    dir=await mkdtemp(path.join(tmpdir(),"vmv-chat-"));const file=path.join(dir,"video.mp4");
@@ -166,12 +168,12 @@ async function importVideo(a,ctx){
    if(Number(r.headers.get("content-length")||0)>MAX){await r.body.cancel();throw Error("El archivo supera el límite de 50 MB");}
    let bytes=0;const digest=createHash("sha256");
    await pipeline(Readable.fromWeb(r.body),new Transform({transform(chunk,enc,cb){bytes+=chunk.length;if(bytes>MAX)return cb(Error("El archivo supera el límite de 50 MB"));digest.update(chunk);cb(null,chunk);}}),createWriteStream(file,{flags:"wx",mode:0o600}));
-   if(bytes<1024)throw Error("El archivo está vacío o incompleto");const sha=digest.digest("hex");
+   if(bytes<1024)throw Error("El archivo está vacío o incompleto");const sha=digest.digest("hex");if(generated)assertGeneratedImport(generated,{sha256:sha,bytes});
    const old=await ctx.db("jobs?idempotency_key=eq."+encodeURIComponent("chat:"+sha)+"&select=id,state");if(old[0]?.state==="ready")return {status:"ready",video_id:old[0].id,duplicate:true,library:DASH+"/",message:"Este MP4 ya está guardado. No se ha creado otra copia."};
    let probe;try{const p=await exec("ffprobe",["-v","error","-show_entries","format=format_name,duration:stream=codec_type,codec_name,width,height,r_frame_rate","-of","json",file],{timeout:15000,maxBuffer:256*1024});probe=JSON.parse(p.stdout);}catch{throw Error("El archivo no se pudo reconocer como video MP4");}
    const v=probe.streams?.find(s=>s.codec_type==="video"),audio=probe.streams?.find(s=>s.codec_type==="audio"),duration=Number(probe.format?.duration);
    if(!String(probe.format?.format_name||"").split(",").includes("mp4")||!v||!audio||!Number.isFinite(duration)||duration<=0)throw Error("El archivo debe ser un MP4 válido con video y audio");
-   id=randomUUID();const meta={source:"chatgpt",category:category.trim(),bytes,duration,width:v.width,height:v.height,videoCodec:v.codec_name,audioCodec:audio.codec_name,fps:v.r_frame_rate,fileName:String(f.file_name||"video.mp4").slice(0,160)};
+   id=randomUUID();const meta={source:"chatgpt",category:category.trim(),bytes,duration,width:v.width,height:v.height,videoCodec:v.codec_name,audioCodec:audio.codec_name,fps:v.r_frame_rate,fileName:String(f.file_name||"video.mp4").slice(0,160),...(generated?{provider:"modelslab",audioProvider:"elevenlabs",workflow:"cartoon-lab-mcp"}:{})};
    await ctx.storeVideo({id},file);stored=true;registrationAttempted=true;
    const reg=await ctx.db("rpc/register_chat_video","POST",{p_id:id,p_sha:sha,p_topic:title,p_caption:caption,p_metadata:meta,p_download_key:randomUUID()+randomUUID()});
    if(!reg?.id)throw Error("No se pudo confirmar el registro en la biblioteca");
@@ -199,6 +201,7 @@ async function invoke(name,a,ctx,session){
  }
  if(name==="vmv_connection_status"){await ctx.db("settings?select=id&limit=1");return result({connected:true,service:"VMV Viral",library:DASH+"/",permissions:["consultar biblioteca","guardar MP4",...(canProduce(session?.scope)?["producir videos","aprobar videos revisados"]:[])],productionAuthorized:canProduce(session?.scope),draftQueueAuthorized:canDraft(session?.scope),facebookPublishing:false,facebookInsightsAuthorized:canInsights(session?.scope),youtubePublishingAuthorized:canYouTube(session?.scope),maxFileBytes:MAX});}
  if(name==="vmv_list_videos"){const n=a?.limit===undefined?20:a.limit;if(!Number.isInteger(n)||n<1||n>30)throw Error("El límite debe estar entre 1 y 30");const rows=await ctx.db("videos?status=eq.ready&select=id,topic,created_at,metadata&order=created_at.desc&limit="+n);return result({videos:rows.map(v=>({id:v.id,title:v.topic,created_at:v.created_at,source:v.metadata?.source||"generator",duration:v.metadata?.duration??null,category:v.metadata?.category??null})),library:DASH+"/"});}
+ if(name==="vmv_import_generated_video"){if(!canProduce(session?.scope))return result({error:"Autoriza el permiso de producción para importar videos de Cartoon Lab."},true);const generated=validateGeneratedImport(a);return result(await importVideo({file:{download_url:generated.url.href,file_name:"cartoon-lab.mp4",mime_type:"video/mp4"},title:a.title,description:a.description,category:"VMV Cartoon Lab — Pruebas"},ctx,generated));}
  if(name==="vmv_import_video")return result(await importVideo(a,ctx));
  if(name==="vmv_import_download")return result(await importVideo({...a,file:{download_url:a.download_url,file_id:a.file_id,file_name:a.file_name,mime_type:a.mime_type}},ctx));
  return result({error:"Herramienta no encontrada"},true);
