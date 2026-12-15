@@ -28,6 +28,8 @@ create table vmv_viral.cartoon_night_jobs (
  duration numeric,
  render_attempts integer not null default 0,
  retry_at timestamptz,
+ cleanup_retry_at timestamptz,
+ cleanup_attempts integer not null default 0,
  error text,
  primary key(batch_id,job_id), unique(batch_id,position)
 );
@@ -43,6 +45,7 @@ create table vmv_viral.cartoon_night_scenes (
  artifact_path text,
  artifact_sha text check (artifact_sha is null or artifact_sha ~ '^[a-f0-9]{64}$'),
  artifact_bytes integer check (artifact_bytes is null or artifact_bytes between 1024 and 52428800),
+ artifact_deleted_at timestamptz,
  next_poll_at timestamptz,
  retry_at timestamptz,
  submitted_at timestamptz,
@@ -86,6 +89,12 @@ revoke all on vmv_viral.cartoon_night_requests from public,anon,authenticated;
 grant select,insert,update on vmv_viral.cartoon_night_requests to service_role;
 create index cartoon_night_requests_recent on vmv_viral.cartoon_night_requests(created_at);
 -- Atomic global local admission. Count all calls, including 429 and unknown.
+create function vmv_viral.cartoon_night_storage_bytes() returns bigint
+language sql stable security invoker set search_path='' as $$
+ select coalesce(sum(case when metadata->>'size' ~ '^[0-9]+$' then (metadata->>'size')::bigint else 0 end),0)::bigint from storage.objects
+$$;
+revoke all on function vmv_viral.cartoon_night_storage_bytes() from public,anon,authenticated;
+grant execute on function vmv_viral.cartoon_night_storage_bytes() to service_role;
 create function vmv_viral.reserve_cartoon_night_request(p_batch text,p_job text,p_idx integer,p_token uuid) returns uuid
 language plpgsql security invoker set search_path='' as $$
 declare result uuid; b vmv_viral.cartoon_night_batches%rowtype;
@@ -95,7 +104,7 @@ begin
  if not found or b.lease_token is distinct from p_token or b.lease_until<=now() or b.state not in ('armed','running') or b.billing_verified_at is null or now()<b.starts_at or now()>=b.ends_at-interval '30 minutes' or coalesce(b.next_submit_at,now())>now() then return null; end if;
  if (select count(*) from vmv_viral.cartoon_night_scenes where batch_id=p_batch and state in ('submitting','processing','uncertain'))>=b.max_inflight then return null; end if;
  if (select count(*) from vmv_viral.cartoon_night_requests where created_at>now()-interval '60 minutes')>=30 or (select count(*) from vmv_viral.cartoon_night_requests where created_at>now()-interval '30 minutes')>=15 or (select count(*) from vmv_viral.cartoon_night_requests where batch_id=p_batch)>=b.max_submissions then return null; end if;
- update vmv_viral.cartoon_night_scenes set state='submitting',submission_count=submission_count+1,submitted_at=now(),provider_id=null,source_url=null,error=null,retry_at=null,next_poll_at=null,artifact_path=null,artifact_sha=null,artifact_bytes=null,download_attempts=0 where batch_id=p_batch and job_id=p_job and idx=p_idx and state='queued' and submission_count<3 and coalesce(retry_at,now())<=now();
+ update vmv_viral.cartoon_night_scenes set state='submitting',submission_count=submission_count+1,submitted_at=now(),provider_id=null,source_url=null,error=null,retry_at=null,next_poll_at=null,artifact_path=null,artifact_sha=null,artifact_bytes=null,artifact_deleted_at=null,download_attempts=0 where batch_id=p_batch and job_id=p_job and idx=p_idx and state='queued' and submission_count<3 and coalesce(retry_at,now())<=now();
  if not found then return null; end if;
  insert into vmv_viral.cartoon_night_requests(batch_id,job_id,idx) values(p_batch,p_job,p_idx) returning id into result;
  return result;
