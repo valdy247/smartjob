@@ -1,3 +1,4 @@
+import {deliverGallery,deliverySpool,requireDeliveryCapacity,drainGalleryDeliveries} from "./vmv-gallery-delivery.mjs";
 // Private, explicitly authorized full-documentary experiment. No generated code executes on Render.
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
@@ -162,8 +163,9 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
  const table=()=>sb.from("overnight_queue_v1");
  const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").or("source_note.like.vmvclassb_:%"+",source_note.like."+FINAL_VOICE_PREFIX+"%").order("position").limit(1);
  if(q.error)throw Error("Code pilot queue read failed");
+ await requireDeliveryCapacity(await deliverySpool());
  const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;const finalVoice=row.id==="c1-42"&&row.source_note.startsWith(FINAL_VOICE_PREFIX),syncRetry=finalVoice||row.id==="c1-41"&&row.source_note.startsWith(FINAL_RETRY_PREFIX);
- let dir,cid,claimed=false,timeline,stage="start",done=0,total=0,started=0;
+ let dir,cid,claimed=false,keepRender=false,timeline,stage="start",done=0,total=0,started=0;
  const ledger={model:MODEL,...(finalVoice?{finalVoice:true}:{}),serviceTier:"default",rateVerifiedAt:"2026-12-14",calls:[]};
  const audit={revision:"class-b-v1",startedAt:new Date().toISOString(),baselineVideoId:"d52ddb01-1461-49a2-a57f-1c89859318b0",model:MODEL,pass:false,ledger,visualReviews:[],programs:[],sceneSources:[],sceneStatus:[]},cost=()=>ledgerSummary(ledger);
  const progress=()=>({phase:stage==="voice"?"voice":stage==="render"?"render":stage==="montage"?"montage":stage==="verify"?"verify":"autonomous-code",stage,completed:done,total,programmed:audit.sceneSources.filter(Boolean).length,sceneStatus:audit.sceneStatus,openAiCost:cost(),...(timeline?{duration:timeline.duration}:{})});
@@ -304,15 +306,13 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   stage="verify";await save();const fp=await probe(out),fv=fp.streams.find(s=>s.codec_type==="video"),fa=fp.streams.find(s=>s.codec_type==="audio"),fd=Number(fp.format.duration);
   if(!fv||!fa||fv.width!==720||fv.height!==1280||!Number.isFinite(fd)||Math.abs(fd-timeline.duration)>.15||Math.abs(Number(fv.duration)-Number(fa.duration))>.2)throw Error("Final audiovisual validation failed");
   const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("Final MP4 size");
-  const id=randomUUID(),sha=hash(bytes),media=sb.storage.from("vmv-viral-media");
-  const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("MP4 upload failed");
-  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:finalVoice?"Versión final aprobada por el propietario, con 13 escenas originales, Brian C y subtítulos sincronizados.":"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Class B Lab",bytes:bytes.length,productionClass:"B",baselineVideoId:audit.baselineVideoId,...(audit.recoveryFrom?{recoveryFrom:audit.recoveryFrom}:{}),duration:fd,width:720,height:1280,fps:FPS,voiceProvider:finalVoice?"elevenlabs":"piper-preview",voiceModel:finalVoice?"eleven_multilingual_v2":"es_ES-sharvard-medium",...(finalVoice?{voiceId:BRIAN_C,sourceVideoId:FINAL_SOURCE,voiceReceipt:audit.voiceReceipt,ownerVisualApproval:true,captionTiming:"elevenlabs-word-alignment"}:{}),exactScript:timeline.exact,shotCount:total,directorMode:"class-b-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:finalVoice,tags:finalVoice?["Ready for Muse"]:[]},p_download_key:randomUUID()+randomUUID()});
-  if(reg.error)throw Error("MP4 registration failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);
-  stage="ready";audit.pass=review.pass;audit.finishedAt=new Date().toISOString();audit.elapsedSeconds=Math.round((Date.parse(audit.finishedAt)-Date.parse(audit.startedAt))/1000);await save({state:"review",video_id:reg.data.id,failure:null,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:finalVoice?"elevenlabs-brian-c":"piper-preview",readyForMuse:finalVoice,narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,productionClass:"B",elapsedSeconds:audit.elapsedSeconds,openAiCost:cost()}});
-  console.log("vmv_code_pilot_ready",row.id,reg.data.id,JSON.stringify(cost()));return true;
+  const id=randomUUID(),sha=hash(bytes);
+  stage="ready";audit.pass=review.pass;audit.finishedAt=new Date().toISOString();audit.elapsedSeconds=Math.round((Date.parse(audit.finishedAt)-Date.parse(audit.startedAt))/1000);
+  const delivered=await deliverGallery(sb,bytes,{p_id:id,p_sha:sha,p_topic:row.title,p_caption:finalVoice?"Versión final aprobada por el propietario, con 13 escenas originales, Brian C y subtítulos sincronizados.":"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Class B Lab",bytes:bytes.length,productionClass:"B",baselineVideoId:audit.baselineVideoId,...(audit.recoveryFrom?{recoveryFrom:audit.recoveryFrom}:{}),duration:fd,width:720,height:1280,fps:FPS,voiceProvider:finalVoice?"elevenlabs":"piper-preview",voiceModel:finalVoice?"eleven_multilingual_v2":"es_ES-sharvard-medium",...(finalVoice?{voiceId:BRIAN_C,sourceVideoId:FINAL_SOURCE,voiceReceipt:audit.voiceReceipt,ownerVisualApproval:true,captionTiming:"elevenlabs-word-alignment"}:{}),exactScript:timeline.exact,shotCount:total,directorMode:"class-b-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:finalVoice,tags:finalVoice?["Ready for Muse"]:[]},p_download_key:randomUUID()+randomUUID()},{table:"overnight_queue_v1",jobId:row.id,attempt:(row.attempts||0)+1,ready:{state:"review",failure:null,autonomous_audit:audit,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:finalVoice?"elevenlabs-brian-c":"piper-preview",readyForMuse:finalVoice,narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,productionClass:"B",elapsedSeconds:audit.elapsedSeconds,openAiCost:cost()}}});
+  console.log("vmv_code_pilot_ready",row.id,delivered,JSON.stringify(cost()));return true;
  }catch(e){
-  audit.error=String(e.message).slice(0,500);await close();
+  keepRender=Boolean(e.retainRender);audit.error=String(e.message).slice(0,500);await close();
   if(claimed)await save({state:"failed",failure:audit.error.slice(0,200),progress:{...progress(),stage:"blocked",openAiCost:cost()}}).catch(()=>{});
   console.error("vmv_code_pilot_blocked",row.id,audit.error);return true;
- }finally{if(cid)await close();if(dir)await rm(dir,{recursive:true,force:true});releaseCommercialSlot()}
+ }finally{if(cid)await close();if(dir&&!keepRender)await rm(dir,{recursive:true,force:true});releaseCommercialSlot()}
 }
