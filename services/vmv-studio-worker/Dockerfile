@@ -56,4 +56,5 @@ RUN node --check vmv-2d-scene.mjs && node vmv-2d-scene.mjs --self-test && node -
 RUN node --check viral.mjs && node --test library-delete.test.mjs
 RUN node --check vmv-code-pilot.mjs && node --test vmv-openai-budget.test.mjs vmv-background-response.test.mjs vmv-scene-program.test.mjs && python3 -m py_compile vmv-code-render.py
 ENV NODE_ENV=production
+RUN node --check vmv-gallery-delivery.mjs && node --check vmv-overnight-runner.mjs && node --check vmv-class-b.mjs && node --check vmv-class-c-safe.mjs && node --check cartoon-night-runner.mjs && node --test vmv-gallery-delivery.test.mjs
 CMD ["node", "viral-only.mjs"]
