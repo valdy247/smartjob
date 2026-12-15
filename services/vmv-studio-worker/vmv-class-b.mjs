@@ -11,7 +11,9 @@ import {frame as approvedFrame} from "./vmv-overnight-c1-23.mjs";
 import {MODEL,CONTAINER_HOLD,ledgerSummary,reserveCall,settleCall,sceneCap} from "./vmv-class-b-budget.mjs";
 import {backgroundResponse} from "./vmv-background-response.mjs";
 import {scenePrompt,combineScenes,sceneOutputCap,repairIndices} from "./vmv-scene-program.mjs";
-const PREFIX="vmvclassb1:", FINAL_RETRY_PREFIX="vmvclassb2:", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
+import {BRIAN_C,wordsFromAlignment} from "./directed-render.mjs";
+import {speechTimeline} from "./speech-timeline.mjs";
+const PREFIX="vmvclassb1:", FINAL_RETRY_PREFIX="vmvclassb2:", FINAL_VOICE_PREFIX="vmvclassb-final:", FINAL_SOURCE="9f5cb12c-9e60-4c8e-8ccc-640ea67f3fe9", FPS=24, exec=promisify(execFile), API="https://api.openai.com/v1";
 const norm=s=>s.trim().replace(/\s+/g," "),hash=b=>createHash("sha256").update(b).digest("hex");
 const run=async(cmd,args,timeout=180000)=>(await exec(cmd,args,{timeout,killSignal:"SIGKILL",maxBuffer:2*1024*1024})).stdout;
 const duration=async f=>Number((await run("ffprobe",["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",f])).trim());
@@ -21,6 +23,11 @@ const validId=(s,p)=>typeof s==="string"&&s.startsWith(p)&&/^[a-zA-Z0-9_-]{10,15
 const message=d=>(d.output||[]).flatMap(o=>o.type==="message"?o.content||[]:[]).filter(c=>c.type==="output_text").map(c=>c.text).join("\n").trim();
 const unFence=s=>s.replace(/^\x60\x60\x60(?:python|py|json)?\s*\n/i,"").replace(/\n\x60\x60\x60\s*$/,"").trim();
 function config(row){
+ if(row.source_note.startsWith(FINAL_VOICE_PREFIX)){
+  const c=JSON.parse(row.source_note.slice(FINAL_VOICE_PREFIX.length));
+  if(row.id!=="c1-42"||c.version!==1||c.mode!=="final-voice"||c.model!==MODEL||c.budgetUsd!==.85||c.voice!=="elevenlabs-brian-c"||c.authorized!==true||c.priorJobId!=="c1-41"||c.sourceVideoId!==FINAL_SOURCE||Object.keys(c).some(k=>!["version","mode","model","budgetUsd","voice","authorized","priorJobId","sourceVideoId"].includes(k)))throw Error("Invalid final voice authorization");
+  return c;
+ }
  const prefix=row.source_note.startsWith(FINAL_RETRY_PREFIX)?FINAL_RETRY_PREFIX:PREFIX;const c=JSON.parse(row.source_note.slice(prefix.length));
  if(!c||c.version!==1||c.mode!=="scene-by-scene"||c.model!==MODEL||c.budgetUsd!==.8||c.voice!=="piper-preview"||c.authorized!==true||Object.keys(c).some(k=>!["version","mode","model","budgetUsd","voice","authorized","priorJobId"].includes(k)))throw Error("Invalid paid pilot authorization");
  if(c.priorJobId!==undefined&&(typeof c.priorJobId!=="string"||!/^c1-[0-9]{2}$/.test(c.priorJobId)))throw Error("Invalid prior experiment");
@@ -111,6 +118,33 @@ async function piper(dir,script,onProgress){
  await writeFile(ass,ASS+cues.map(c=>"Dialogue: 0,"+stamp(c.start)+","+stamp(c.end)+",Caption,,0,0,0,,"+c.text).join("\n"));
  return {exact,shots,frames:count,duration:count/FPS,wav,ass};
 }
+async function brianTimeline(dir,script,saveReceipt){
+ const exact=norm(script),beats=beats2D(exact);
+ if(beats.join(" ")!==exact||/[{}\\]/.test(exact)||exact.length>1800||beats.length!==13||!process.env.ELEVENLABS_API_KEY)throw Error("Final voice prerequisites");
+ const receipt={provider:"ElevenLabs",voiceId:BRIAN_C,model:"eleven_multilingual_v2",characters:exact.length,state:"reserved",at:new Date().toISOString()};
+ await saveReceipt(receipt);
+ // A reserved request is never automatically retried after an ambiguous response.
+ const response=await fetch("https://api.elevenlabs.io/v1/text-to-speech/"+BRIAN_C+"/with-timestamps?output_format=mp3_44100_128",{method:"POST",headers:{"xi-api-key":process.env.ELEVENLABS_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({text:exact,model_id:"eleven_multilingual_v2",language_code:"es"}),signal:AbortSignal.timeout(120000),redirect:"error"});
+ if(!response.ok)throw Error("ElevenLabs HTTP "+response.status);
+ const data=await response.json();
+ if(typeof data.audio_base64!=="string"||data.audio_base64.length>8000000)throw Error("Invalid final audio");
+ const raw=path.join(dir,"brian.mp3"),wav=path.join(dir,"all.wav"),ass=path.join(dir,"captions.ass"),bytes=Buffer.from(data.audio_base64,"base64");
+ if(bytes.length<1000)throw Error("Incomplete final voice");
+ await writeFile(raw,bytes);
+ const d=await duration(raw);
+ if(!Number.isFinite(d)||d<20||d>140)throw Error("Final voice duration");
+ const words=wordsFromAlignment(data.alignment,exact,d),aligned=speechTimeline(beats.map(s=>({speech:s})),d,data.alignment);
+ if(words.map(w=>w.word).join(" ")!==exact)throw Error("Final narration alignment");
+ const frames=Math.ceil(d*FPS),length=frames/FPS;
+ let start=0;const shots=aligned.segments.map((s,i)=>{const end=i===beats.length-1?frames:Math.round(s.end*FPS),count=end-start;if(count<1||count>288)throw Error("Final shot duration");const item={index:i,frames:count,start:start/FPS,duration:count/FPS,narration:beats[i]};start=end;return item;});
+ if(frames>3600||start!==frames)throw Error("Final timeline frame count");
+ const cues=[];for(let i=0;i<words.length;i+=5){const batch=words.slice(i,i+5);cues.push({start:batch[0].start,end:Math.min(length,words[i+5]?.start??batch.at(-1).end),text:batch.map(w=>w.word).join(" ")});}
+ if(cues.map(x=>x.text).join(" ")!==exact)throw Error("Final captions integrity");
+ await run("ffmpeg",["-y","-v","error","-i",raw,"-af","apad","-t",String(length),"-ar","24000","-ac","1","-c:a","pcm_s16le",wav]);
+ await writeFile(ass,ASS+cues.map(x=>"Dialogue: 0,"+stamp(x.start)+","+stamp(x.end)+",Caption,,0,0,0,,"+x.text).join("\n"));
+ await saveReceipt({...receipt,state:"completed",duration:d,completedAt:new Date().toISOString(),alignment:"elevenlabs-characters"});
+ return {exact,shots,frames,duration:length,wav,ass};
+}
 async function reference(){
  const parts=[];for(const key of ["plant","dinosaur","kitchen"]){const p=await sharp(Buffer.from(approvedFrame(key,.52))).resize(220,390).png().toBuffer();parts.push({input:p,left:parts.length*220,top:0})}
  return sharp({create:{width:660,height:390,channels:3,background:"#eee"}}).composite(parts).jpeg({quality:85}).toBuffer();
@@ -126,11 +160,11 @@ function auditResult(data,total){
 }
 export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shouldStop=()=>false}){
  const table=()=>sb.from("overnight_queue_v1");
- const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").like("source_note","vmvclassb_:%").order("position").limit(1);
+ const q=await table().select("id,title,script,source_note,state,attempts").eq("format","short").eq("state","pending").or("source_note.like.vmvclassb_:%"+",source_note.like."+FINAL_VOICE_PREFIX+"%").order("position").limit(1);
  if(q.error)throw Error("Code pilot queue read failed");
- const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;const syncRetry=row.id==="c1-41"&&row.source_note.startsWith(FINAL_RETRY_PREFIX);
+ const row=q.data?.[0];if(!row||shouldStop()||!tryCommercialSlot())return false;const finalVoice=row.id==="c1-42"&&row.source_note.startsWith(FINAL_VOICE_PREFIX),syncRetry=finalVoice||row.id==="c1-41"&&row.source_note.startsWith(FINAL_RETRY_PREFIX);
  let dir,cid,claimed=false,timeline,stage="start",done=0,total=0,started=0;
- const ledger={model:MODEL,serviceTier:"default",rateVerifiedAt:"2026-12-14",calls:[]};
+ const ledger={model:MODEL,...(finalVoice?{finalVoice:true}:{}),serviceTier:"default",rateVerifiedAt:"2026-12-14",calls:[]};
  const audit={revision:"class-b-v1",startedAt:new Date().toISOString(),baselineVideoId:"d52ddb01-1461-49a2-a57f-1c89859318b0",model:MODEL,pass:false,ledger,visualReviews:[],programs:[],sceneSources:[],sceneStatus:[]},cost=()=>ledgerSummary(ledger);
  const progress=()=>({phase:stage==="voice"?"voice":stage==="render"?"render":stage==="montage"?"montage":stage==="verify"?"verify":"autonomous-code",stage,completed:done,total,programmed:audit.sceneSources.filter(Boolean).length,sceneStatus:audit.sceneStatus,openAiCost:cost(),...(timeline?{duration:timeline.duration}:{})});
  async function save(fields={}){const r=await table().update({autonomous_audit:audit,progress:progress(),updated_at:new Date().toISOString(),...fields}).eq("id",row.id).eq("state","working").select("id");if(r.error||r.data?.length!==1)throw Error("Code pilot checkpoint failed")}
@@ -185,12 +219,12 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   if(claim.error)throw Error("Code pilot claim failed");if(claim.data?.length!==1)return false;claimed=true;
   audit.config=config(row);
   if(audit.config.priorJobId){
-   const secondRecovery=row.id==="c1-40"&&audit.config.priorJobId==="c1-39";const finalRetry=syncRetry&&audit.config.priorJobId==="c1-40";if(!finalRetry&&!secondRecovery&&!(row.id==="c1-39"&&audit.config.priorJobId==="c1-38"))throw Error("Recovery authorization mismatch");
-   const p=await table().select("id,state,script,autonomous_audit").eq("id",audit.config.priorJobId).single();
+   const secondRecovery=row.id==="c1-40"&&audit.config.priorJobId==="c1-39";const finalRetry=syncRetry&&audit.config.priorJobId==="c1-40";if(!finalVoice&&!finalRetry&&!secondRecovery&&!(row.id==="c1-39"&&audit.config.priorJobId==="c1-38"))throw Error("Recovery authorization mismatch");
+   const p=await table().select("id,state,script,video_id,autonomous_audit").eq("id",audit.config.priorJobId).single();
    const old=p.data?.autonomous_audit,prior=old?.ledger;
-   if(p.error||p.data?.state!=="failed"||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-b-v1"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||!Array.isArray(prior.calls)||prior.calls.length!==(finalRetry?16:secondRecovery?15:14)||!Array.isArray(old.sceneSources)||old.sceneSources.length!==13||old.programs?.length!==13||old.sceneStatus?.length!==13)throw Error("Prior recovery evidence unavailable");
+   if(p.error||p.data?.state!==(finalVoice?"review":"failed")||norm(p.data.script)!==norm(row.script)||old?.revision!=="class-b-v1"||prior?.model!==MODEL||prior.container?.deleted!==true||prior.container?.sessionPriceUpperUsd!==.03||!Array.isArray(prior.calls)||prior.calls.length!==(finalVoice?17:finalRetry?16:secondRecovery?15:14)||!Array.isArray(old.sceneSources)||old.sceneSources.length!==13||old.programs?.length!==13||old.sceneStatus?.length!==13)throw Error("Prior recovery evidence unavailable");
    for(let i=0;i<13;i++){const src=old.sceneSources[i],meta=old.programs.find(x=>x.scene===i+1);if(typeof src!=="string"||!meta||hash(src)!==meta.sha256)throw Error("Prior source integrity "+(i+1));}
-   if(secondRecovery&&(!(prior.container.history?.length===1)||prior.container.history[0]?.deleted!==true||prior.container.history[0]?.sessionPriceUpperUsd!==.03))throw Error("Prior sandbox accounting invalid");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0||(!rec.cost&&!secondRecovery&&!finalRetry))throw Error("Prior accounting unresolved");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||audit.config.priorJobId});}
+   if(secondRecovery&&(!(prior.container.history?.length===1)||prior.container.history[0]?.deleted!==true||prior.container.history[0]?.sessionPriceUpperUsd!==.03))throw Error("Prior sandbox accounting invalid");for(const rec of prior.calls){if(!Number.isSafeInteger(rec.reserveUnits)||rec.reserveUnits<0||(!rec.cost&&!secondRecovery&&!finalRetry&&!finalVoice))throw Error("Prior accounting unresolved");ledger.calls.push({...rec,label:"prior:"+rec.label,priorJobId:rec.priorJobId||audit.config.priorJobId});}
    audit.sceneSources=[...old.sceneSources];audit.programs=[...old.programs];audit.sceneStatus=[...old.sceneStatus];done=total=13;
    audit.recoveryFrom=audit.config.priorJobId;audit.priorContainer=prior.container;
    if(secondRecovery){
@@ -207,17 +241,24 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
     audit.manualRepair={scene:11,previousSha256:hash(before),sha256:sha,description:"Align rectangle helper with call sites; default clip fill and preserve direct color call."};
     audit.priorDiagnostic=old.priorDiagnostic;
    }
+   if(finalVoice){
+    if(p.data.video_id!==FINAL_SOURCE||hash(audit.sceneSources[10])!=="4073565e28db79727b9a6ccbe4f1639b5d301b4a068c665e36e6a73cb77cdb82"||old.manualRepair?.scene!==11)throw Error("Approved Class B source integrity");
+    const v=await sb.from("videos").select("id,status,metadata").eq("id",FINAL_SOURCE).single();
+    if(v.error||v.data?.status!=="ready"||v.data.metadata?.engineVersion!=="c1-41"||v.data.metadata?.exactScript!==norm(row.script)||v.data.metadata?.productionClass!=="B")throw Error("Approved preview not verified");
+    audit.manualRepair=old.manualRepair;audit.sourceVideoId=FINAL_SOURCE;audit.ownerVisualApproval=true;
+   }
    if(finalRetry){if(hash(audit.sceneSources[10])!=="4073565e28db79727b9a6ccbe4f1639b5d301b4a068c665e36e6a73cb77cdb82"||old.manualRepair?.scene!==11)throw Error("Corrected scene 11 integrity");audit.manualRepair=old.manualRepair;audit.priorDiagnostic=old.priorDiagnostic;}
    const previous=prior.calls.findLast(x=>x.label==="class-b-full-render");
-   if(!finalRetry&&!secondRecovery&&validId(previous?.responseId,"resp_")){try{const resp=await japi("/responses/"+previous.responseId+"?include[]=code_interpreter_call.outputs");audit.priorDiagnostic={message:message(resp).slice(0,2000),toolCalls:(resp.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};}catch(e){audit.priorDiagnostic={error:String(e.message).slice(0,200)}}}
+   if(!finalVoice&&!finalRetry&&!secondRecovery&&validId(previous?.responseId,"resp_")){try{const resp=await japi("/responses/"+previous.responseId+"?include[]=code_interpreter_call.outputs");audit.priorDiagnostic={message:message(resp).slice(0,2000),toolCalls:(resp.output||[]).filter(x=>x.type==="code_interpreter_call").map(x=>({code:String(x.code||"").slice(0,2000),outputs:JSON.stringify(x.outputs||[]).slice(0,4000)}))};}catch(e){audit.priorDiagnostic={error:String(e.message).slice(0,200)}}}
    await save();
   }
   if(!process.env.OPENAI_API_KEY)throw Error("OpenAI key unavailable");
   dir=await mkdtemp(path.join(tmpdir(),"vmv-code-pilot-"));stage="voice";
-  timeline=await piper(dir,row.script,async(i,n)=>{done=i;total=n;await save()});
+  ledger.container={reserved:true,reserveUsd:finalVoice?.15:syncRetry?.12:audit.recoveryFrom==="c1-39"?.09:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(audit.priorContainer?{history:[audit.priorContainer]}:{})};await save();
+  if(syncRetry)reserveCall(ledger,1500,900,{tool:true});
+  if(finalVoice)timeline=await brianTimeline(dir,row.script,async receipt=>{audit.voiceReceipt=receipt;await save()});
+  else timeline=await piper(dir,row.script,async(i,n)=>{done=i;total=n;await save()});
   done=0;total=timeline.shots.length;stage="design";
-  ledger.container={reserved:true,reserveUsd:syncRetry?.12:audit.recoveryFrom==="c1-39"?.09:CONTAINER_HOLD/10000000,memory:"1g",network:"disabled",state:"not-created",...(audit.priorContainer?{history:[audit.priorContainer]}:{})};await save();
-  if(syncRetry)reserveCall(ledger,1000,900,{tool:true});
   const ref=await reference();
   if(audit.recoveryFrom){if(total!==13||timeline.shots.some((s,i)=>s.narration!==audit.sceneStatus[i]?.narration))throw Error("Recovery narration mismatch");done=total;}else{audit.sceneSources=Array(total).fill(null);audit.sceneStatus=timeline.shots.map(s=>({index:s.index+1,status:"pending",narration:s.narration}));}
   await save();
@@ -265,9 +306,9 @@ export async function runClassB(sb,{tryCommercialSlot,releaseCommercialSlot,shou
   const bytes=await readFile(out);if(bytes.length<10000||bytes.length>50000000)throw Error("Final MP4 size");
   const id=randomUUID(),sha=hash(bytes),media=sb.storage.from("vmv-viral-media");
   const up=await media.upload(id+".mp4",bytes,{contentType:"video/mp4",upsert:false});if(up.error)throw Error("MP4 upload failed");
-  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Class B Lab",bytes:bytes.length,productionClass:"B",baselineVideoId:audit.baselineVideoId,...(audit.recoveryFrom?{recoveryFrom:audit.recoveryFrom}:{}),duration:fd,width:720,height:1280,fps:FPS,voiceProvider:"piper-preview",voiceModel:"es_ES-sharvard-medium",exactScript:timeline.exact,shotCount:total,directorMode:"class-b-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:false,tags:[]},p_download_key:randomUUID()+randomUUID()});
+  const reg=await sb.rpc("register_chat_video",{p_id:id,p_sha:sha,p_topic:row.title,p_caption:finalVoice?"Versión final aprobada por el propietario, con 13 escenas originales, Brian C y subtítulos sincronizados.":"Prueba privada de programación autónoma con medición de consumo. Guion íntegro; requiere revisión humana.",p_metadata:{category:"VMV Class B Lab",bytes:bytes.length,productionClass:"B",baselineVideoId:audit.baselineVideoId,...(audit.recoveryFrom?{recoveryFrom:audit.recoveryFrom}:{}),duration:fd,width:720,height:1280,fps:FPS,voiceProvider:finalVoice?"elevenlabs":"piper-preview",voiceModel:finalVoice?"eleven_multilingual_v2":"es_ES-sharvard-medium",...(finalVoice?{voiceId:BRIAN_C,sourceVideoId:FINAL_SOURCE,voiceReceipt:audit.voiceReceipt,ownerVisualApproval:true,captionTiming:"elevenlabs-word-alignment"}:{}),exactScript:timeline.exact,shotCount:total,directorMode:"class-b-v1",engineVersion:row.id,model:MODEL,requiresHumanReview:true,aiVisualReview:review,visualQualityApprovedByAI:review.pass,openAiCost:cost(),containerAccounting:ledger.container,programHashes:audit.programs,gptPlanDraft:{excluded:true},readyForMuse:finalVoice,tags:finalVoice?["Ready for Muse"]:[]},p_download_key:randomUUID()+randomUUID()});
   if(reg.error)throw Error("MP4 registration failed");if(reg.data.duplicate)await media.remove([id+".mp4"]);
-  stage="ready";audit.pass=review.pass;audit.finishedAt=new Date().toISOString();audit.elapsedSeconds=Math.round((Date.parse(audit.finishedAt)-Date.parse(audit.startedAt))/1000);await save({state:"review",video_id:reg.data.id,failure:null,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:"piper-preview",narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,productionClass:"B",elapsedSeconds:audit.elapsedSeconds,openAiCost:cost()}});
+  stage="ready";audit.pass=review.pass;audit.finishedAt=new Date().toISOString();audit.elapsedSeconds=Math.round((Date.parse(audit.finishedAt)-Date.parse(audit.startedAt))/1000);await save({state:"review",video_id:reg.data.id,failure:null,progress:{phase:"ready",stage:"owner-review",completed:total,total,duration:fd,voice:finalVoice?"elevenlabs-brian-c":"piper-preview",readyForMuse:finalVoice,narrationIntegrity:true,visualReviewPassed:review.pass,score:review.score,productionClass:"B",elapsedSeconds:audit.elapsedSeconds,openAiCost:cost()}});
   console.log("vmv_code_pilot_ready",row.id,reg.data.id,JSON.stringify(cost()));return true;
  }catch(e){
   audit.error=String(e.message).slice(0,500);await close();
