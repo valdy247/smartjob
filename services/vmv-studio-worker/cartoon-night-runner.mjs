@@ -128,6 +128,22 @@ async function register(sb,j,meta){
  if(r.data.id!==j.video_id){const v=await rows(sb.from("videos").select("id,status,metadata").eq("id",r.data.id).limit(1));if(v[0]?.status!=="ready"||v[0]?.metadata?.sha256!==j.final_sha)throw Error("duplicate_registration_unconfirmed");}
  await patchJob(sb,j,{state:"ready",video_id:r.data.id,error:null});
 }
+// Only the owner-requested three-video maternity finish; other batches unchanged.
+const maternityFinish=id=>id==="cartoon-night-20261215-c3-first3-short-v2";
+function maternityTiming(d){
+ if(!Number.isFinite(d)||d<=0)throw Error("narration_duration");
+ const seconds=Math.min(5,Math.max(3,Math.ceil((d+0.12)*24)/24));
+ const tempo=Math.max(1,d/(seconds-0.12));
+ if(tempo>1.25)throw Error("maternity_narration_exceeds_5s");
+ return {seconds,tempo};
+}
+async function checkMaternityClip(file,expectedSeconds){
+ const {v,d}=videoInfo(await probe(file));assertPortrait(v);
+ if(d>5.001||Math.abs(d-expectedSeconds)>0.09)throw Error("maternity_scene_duration_invalid");
+ const a=await exec("ffmpeg",["-nostdin","-hide_banner","-v","info","-xerror","-threads","1","-i",file,"-an","-vf","blackdetect=d=0.5:pix_th=0.03:pic_th=0.98","-f","null","-"],{timeout:30000,maxBuffer:128*1024});
+ const black=[...String(a.stderr).matchAll(/black_duration:([0-9.]+)/g)].reduce((n,m)=>n+Number(m[1]),0);
+ if(black>d*0.8)throw Error("maternity_scene_mostly_black");
+}
 async function renderJob(sb,b,j,scenes){
  if(await existingVideo(sb,j)){await patchJob(sb,j,{state:"ready",error:null});return;}
  await ensureVoice(sb);
@@ -154,10 +170,11 @@ async function renderJob(sb,b,j,scenes){
    if(hash(await readFile(raw))!==s.artifact_sha)throw Error("clip_hash_mismatch");
    const src=sourceInfo(await probe(raw),b.id);
    await exec(python,["-m","piper_tts","-m",model,"-f",wav,"--speaker","0","--",s.narration],{timeout:60000,maxBuffer:128*1024});
-   const voiceSeconds=await audioDuration(wav),timing=isShortBatch(b.id)?shortTiming(voiceSeconds):{seconds:Math.ceil((voiceSeconds+0.12)*24)/24,tempo:1};
+   const voiceSeconds=await audioDuration(wav),timing=maternityFinish(b.id)?maternityTiming(voiceSeconds):isShortBatch(b.id)?shortTiming(voiceSeconds):{seconds:Math.ceil((voiceSeconds+0.12)*24)/24,tempo:1};
    const {seconds,tempo}=timing;duration+=seconds;
    await ff(["-i",wav,"-af","atempo="+tempo+",apad","-t",String(seconds),"-ar","24000","-ac","1","-c:a","pcm_s16le",a]);
    await ff(["-i",raw,"-an","-vf","setpts="+(seconds/src.d)+"*PTS,scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1,fps=24,tpad=stop_mode=clone:stop_duration=0.15","-t",String(seconds),"-c:v","libx264","-threads","1","-preset","ultrafast","-crf","26","-maxrate","1150k","-bufsize","2300k","-pix_fmt","yuv420p",v]);
+   if(maternityFinish(b.id))await checkMaternityClip(v,seconds);
    await rm(raw,{force:true});await rm(wav,{force:true});
   }
   await writeFile(path.join(dir,"video.txt"),ordered.map(s=>"file 'v"+s.idx+".mp4'").join("\n"));
@@ -169,7 +186,7 @@ async function renderJob(sb,b,j,scenes){
   if(v.width!==720||v.height!==1280||!p.streams.some(s=>s.codec_type==="audio")||Math.abs(d-duration)>0.3||n<1024||n>FINAL_MAX)throw Error("final_validation_failed");
   const sha=hash(await readFile(final));await patchJob(sb,j,{video_id:randomUUID(),final_sha:sha,final_bytes:n,duration:d});
   await uploadVerified(sb,"vmv-viral-media",j.video_id+".mp4",final,sha);
-  const verify=path.join(dir,"final-readback.mp4");await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",verify);if(hash(await readFile(verify))!==sha)throw Error("final_storage_verification_failed");await register(sb,j,{sceneCount:ordered.length});
+  const verify=path.join(dir,"final-readback.mp4");await storageFile(sb,"vmv-viral-media",j.video_id+".mp4",verify);if(hash(await readFile(verify))!==sha)throw Error("final_storage_verification_failed");await register(sb,j,{sceneCount:ordered.length,...(maternityFinish(b.id)?{maxSceneSeconds:5,technicalFrameCheck:true,humanVisualReview:"pending"}:{})});
  }finally{await rm(dir,{recursive:true,force:true});}
 }
 async function cleanupReady(sb,j,scenes){
