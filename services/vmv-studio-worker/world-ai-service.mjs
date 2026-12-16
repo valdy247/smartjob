@@ -1,0 +1,196 @@
+// Dedicated private World AI pilot. Never uses or mutates Cartoon Lab queues.
+import {createHash,createHmac,randomBytes} from "node:crypto";
+import {setTimeout as delay} from "node:timers/promises";
+import {buildWorldWorkflow} from "./world-ai-prototype.mjs";
+const sha=x=>createHash("sha256").update(x).digest("hex");
+const mac=(key,value)=>createHmac("sha256",key).update(value).digest();
+const enc=x=>encodeURIComponent(x).replace(/[!'()*]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
+const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
+const active=["queued","starting","generating","saving","shutdown_attention"];
+const env=()=>process.env;
+const POD="crjl92hujgjxz7", ROOT="/workspace/vmv-world-ai/ComfyUI";
+const STOPPED=new Set(["EXITED","ERROR"]);
+const MAX=15*1024*1024, CHUNK=300*1024;
+const nowISO=()=>new Date().toISOString();
+function config(e=env()){
+ const fields=["VMV_RUNPOD_API_KEY","VMV_R2_ACCOUNT_ID","VMV_R2_ACCESS_KEY_ID","VMV_R2_SECRET_ACCESS_KEY","VMV_R2_BUCKET"];
+ const missing=fields.filter(k=>!e[k]?.trim());
+ if(e.VMV_WORLD_POD_ID!==POD)missing.push("VMV_WORLD_POD_ID");
+ if(e.VMV_R2_ACCOUNT_ID&&!/^[a-f0-9]{32}$/.test(e.VMV_R2_ACCOUNT_ID))missing.push("invalid_r2_account");
+ if(e.VMV_R2_BUCKET&&e.VMV_R2_BUCKET!=="vmv-media")missing.push("invalid_r2_bucket");
+ return {enabled:e.VMV_WORLD_AI_ENABLED==="true",missing};
+}
+// S3 SigV4 presigned URLs. No permanent R2 credentials ever enter a browser or GPU.
+export function signR2(method,key,{account,bucket,access,secret},date=new Date(),expires=600){
+ if(!/^[a-f0-9]{32}$/.test(account)||!/^[a-z0-9-]{3,63}$/.test(bucket)||!access||!secret||!["GET","PUT","HEAD"].includes(method)||expires<1||expires>3600)throw Error("r2_sign_invalid");
+ const host=account+".r2.cloudflarestorage.com";
+ const stamp=date.toISOString().replace(/[:-]|\.\d{3}/g,""),day=stamp.slice(0,8),scope=day+"/auto/s3/aws4_request";
+ const path="/"+enc(bucket)+(key?"/"+key.split("/").map(enc).join("/"):"");
+ const query={"X-Amz-Algorithm":"AWS4-HMAC-SHA256","X-Amz-Credential":access+"/"+scope,"X-Amz-Date":stamp,"X-Amz-Expires":String(expires),"X-Amz-SignedHeaders":"host"};
+ const canonical=Object.entries(query).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>enc(k)+"="+enc(v)).join("&");
+ const request=[method,path,canonical,"host:"+host+"\n","host","UNSIGNED-PAYLOAD"].join("\n");
+ const signing=mac(mac(mac(mac("AWS4"+secret,day),"auto"),"s3"),"aws4_request");
+ const signature=mac(signing,["AWS4-HMAC-SHA256",stamp,scope,sha(request)].join("\n")).toString("hex");
+ return "https://"+host+path+"?"+canonical+"&X-Amz-Signature="+signature;
+}
+function r2(method,key,expires){const e=env();return signR2(method,key,{account:e.VMV_R2_ACCOUNT_ID,bucket:e.VMV_R2_BUCKET,access:e.VMV_R2_ACCESS_KEY_ID,secret:e.VMV_R2_SECRET_ACCESS_KEY},new Date(),expires);}
+async function r2request(method,key,data,type){
+ const res=await fetch(r2(method,key),{method,body:data,headers:type?{"Content-Type":type}:{},redirect:"error",signal:AbortSignal.timeout(45000)});
+ if(!res.ok)throw Error("r2_"+method.toLowerCase()+"_"+res.status);return res;
+}
+async function putVerified(key,buf,type){
+ if(!buf.length||buf.length>MAX)throw Error("invalid_media_size");
+ await r2request("PUT",key,buf,type);
+ const h=await r2request("HEAD",key);
+ if(Number(h.headers.get("content-length"))!==buf.length)throw Error("r2_size_mismatch");
+ const got=Buffer.from(await (await r2request("GET",key)).arrayBuffer());
+ if(sha(got)!==sha(buf))throw Error("r2_hash_mismatch");
+ return {key,bytes:buf.length,hash:sha(buf)};
+}
+async function runpod(suffix="",method="GET",data){
+ const r=await fetch("https://api.runpod.io/v2/pods/"+POD+suffix,{method,headers:{Authorization:"Bearer "+env().VMV_RUNPOD_API_KEY,"Content-Type":"application/json"},body:data===undefined?undefined:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(35000)});
+ if(!r.ok){const err=Error("runpod_"+r.status);err.status=r.status;throw err;}return r.json();
+}
+async function pod(){const p=await runpod();if(p.id!==POD||p.name!=="vmv-world-ai-wan22-5b")throw Error("unexpected_pod");return p;}
+async function action(action){return runpod("/action","POST",{action});}
+async function exec(command,timeoutSeconds=20){
+ const r=await runpod("/exec","POST",{command,timeoutSeconds});
+ if(r.timedOut||r.truncated||r.exitCode!==0)throw Error("pod_exec_failed");
+ return r.stdout;
+}
+function deadlineCheck(deadline){if(Date.now()>=deadline-10000)throw Error("job_deadline");}
+async function stopAndVerify(){
+ for(let i=0;i<5;i++){
+  try{const p=await pod();if(STOPPED.has(p.status))return true;
+   if(p.actions?.includes("stop"))await action("stop");
+  }catch{}
+  await delay(3000);
+ }try{return STOPPED.has((await pod()).status);}catch{return false;}
+}
+const local="http://127.0.0.1:8188";
+async function ready(deadline){
+ while(Date.now()<deadline-30000){
+  try{const out=await exec(["python","-c","import urllib.request; print(urllib.request.urlopen('"+local+"/system_stats',timeout=3).status)"],6);if(out.trim()==="200")return;}
+  catch{}await delay(5000);
+ }throw Error("comfy_startup_timeout");
+}
+async function render(row,deadline){
+ const job={id:row.id,prompt:row.prompt,seed:Number(row.seed),style:"2.5D",seconds:5,width:576,height:1024};
+ if(row.reference_key){
+  const ext=row.reference_key.endsWith(".png")?".png":".jpg";
+  job.referenceImage="world-"+row.id+ext;
+  const target=ROOT+"/input/"+job.referenceImage;
+  const code="import sys,urllib.request,hashlib,pathlib; b=urllib.request.urlopen(sys.argv[1],timeout=15).read(2000001); assert len(b)<=2000000 and hashlib.sha256(b).hexdigest()==sys.argv[3]; pathlib.Path(sys.argv[2]).write_bytes(b)";
+  await exec(["python","-c",code,r2("GET",row.reference_key),target,row.reference_sha],20);
+ }
+ const workflow=buildWorldWorkflow(job);
+ // A lost submit is never replayed automatically.
+ const submit=await exec(["python","-c","import json,sys,urllib.request; p=json.loads(sys.argv[1]); r=urllib.request.Request('"+local+"/prompt',data=json.dumps({'prompt':p,'client_id':sys.argv[2]}).encode(),headers={'Content-Type':'application/json'}); print(urllib.request.urlopen(r,timeout=10).read().decode())",JSON.stringify(workflow),row.id],15);
+ const id=JSON.parse(submit).prompt_id;if(!uuid(id))throw Error("comfy_submission_failed");
+ let file;
+ while(!file){deadlineCheck(deadline);
+  const out=await exec(["python","-c","import json,sys,urllib.request; h=json.load(urllib.request.urlopen('"+local+"/history/'+sys.argv[1],timeout=5)).get(sys.argv[1],{}); print(json.dumps({'status':h.get('status',{}).get('status_str'),'outputs':h.get('outputs')}))",id],8);
+  const h=JSON.parse(out);
+  if(h.status&&h.status!=="success")throw Error("comfy_render_failed");
+  if(h.status==="success"){
+   file=h.outputs?.["11"]?.images?.[0]??h.outputs?.["11"]?.videos?.[0];
+   if(!file||file.type!=="output"||file.subfolder!=="VMV-World-AI"||!new RegExp("^"+row.id+"_[0-9]+_?\\.mp4$").test(file.filename))throw Error("comfy_output_invalid");
+  }else await delay(5000);
+ }
+ const path=ROOT+"/output/VMV-World-AI/"+file.filename;
+ const stat=JSON.parse(await exec(["python","-c","import sys,os,hashlib,json; p=sys.argv[1]; n=os.path.getsize(p); assert 1024<n<=15728640; print(json.dumps({'size':n,'sha':hashlib.sha256(open(p,'rb').read()).hexdigest()}))",path],10));
+ const chunks=[];
+ for(let offset=0;offset<stat.size;offset+=CHUNK){deadlineCheck(deadline);
+  const length=Math.min(CHUNK,stat.size-offset);
+  const raw=await exec(["python","-c","import sys,base64; f=open(sys.argv[1],'rb'); f.seek(int(sys.argv[2])); print(base64.b64encode(f.read(int(sys.argv[3]))).decode())",path,String(offset),String(length)],20);
+  const chunk=Buffer.from(raw.trim(),"base64");if(chunk.length!==length)throw Error("pod_chunk_invalid");chunks.push(chunk);
+ }
+ const buffer=Buffer.concat(chunks);
+ if(buffer.length!==stat.size||sha(buffer)!==stat.sha||buffer.subarray(4,8).toString()!=="ftyp")throw Error("pod_media_invalid");
+ return buffer;
+}
+export function validateWorldInput(x){
+ if(!x||!uuid(x.id)||typeof x.prompt!=="string"||!x.prompt.trim()||x.prompt.length>2000||x.confirmCost!==true)throw Error("invalid_prompt");
+ const prompt=x.prompt.trim();let reference=null;
+ if(x.reference){
+  if(typeof x.reference!=="string"||x.reference.length>2700000)throw Error("invalid_reference");
+  const m=x.reference.match(/^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/);
+  if(!m)throw Error("invalid_reference");const b=Buffer.from(m[2],"base64");
+  const png=b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])),jpg=b[0]===255&&b[1]===216&&b[2]===255;
+  if(!b.length||b.length>2000000||(m[1]==="png"?!png:!jpg))throw Error("invalid_reference");
+  reference={b,ext:m[1]==="png"?"png":"jpg",type:"image/"+m[1],hash:sha(b)};
+ }
+ return {id:x.id,prompt,reference};
+}
+export function createWorldAIHandler({db,json,body}){
+ let running=false;
+ const get=async id=>(await db("world_ai_jobs?id=eq."+id+"&select=*"))[0];
+ const patch=async(id,expected,p)=>{const a=await db("world_ai_jobs?id=eq."+id+"&status=eq."+expected,"PATCH",{...p,updated_at:nowISO()});if(a.length!==1)throw Error("world_job_conflict");return a[0];};
+ const present=x=>({id:x.id,prompt:x.prompt,status:x.status,createdAt:x.created_at,gpuOff:x.gpu_off,error:x.error_code,videoUrl:x.status==="ready"&&x.output_key?r2("GET",x.output_key,3600):null,bytes:x.output_bytes});
+ async function processRow(row){
+  let owned=false,error=null,result=null;
+  const deadline=Date.now()+15*60*1000;
+  row=await patch(row.id,"queued",{status:"starting",deadline:new Date(deadline).toISOString()});
+  try{
+   await r2request("HEAD","");
+   const p=await pod();
+   if(!STOPPED.has(p.status)||!p.actions?.includes("start")||!Number.isFinite(Number(p.cost))||Number(p.cost)>1)throw Error("pod_not_idle_or_price_changed");
+   owned=true;
+   await action("start");
+   const guard=await runpod("","PATCH",{stopAt:new Date(deadline).toISOString(),restarts:{policy:"NEVER"}});
+   if(!guard.stopAt||Date.parse(guard.stopAt)>deadline+1000)throw Error("auto_stop_not_armed");
+   await ready(deadline);
+   row=await patch(row.id,row.status,{status:"generating"});
+   const video=await render(row,deadline);
+   row=await patch(row.id,row.status,{status:"saving"});
+   result=await putVerified("world-ai/videos/"+row.id+".mp4",video,"video/mp4");
+   row=await patch(row.id,row.status,{output_key:result.key,output_sha:result.hash,output_bytes:result.bytes});
+  }catch(e){error=String(e?.message||"generation_failed").slice(0,100);}
+  finally{
+   const off=owned?await stopAndVerify():false;
+   // Never mark a completed generation ready while GPU shutdown is uncertain.
+   if(owned&&!off){await patch(row.id,row.status,{status:"shutdown_attention",error_code:"gpu_shutdown_unverified"});return;}
+   await patch(row.id,row.status,{status:result&&!error&&off?"ready":"failed",gpu_off:off,error_code:error||(!result?"generation_failed":null)});
+  }
+ }
+ async function tick(){
+  if(running||!config().enabled||config().missing.length)return;
+  running=true;
+  try{
+   const rows=await db("world_ai_jobs?status=in.(queued,starting,generating,saving,shutdown_attention)&order=created_at.asc&limit=1");
+   const row=rows[0];if(!row)return;
+   if(row.status==="queued"){await processRow(row);return;}
+   // Only expired jobs are reclaimed. Never re-submit a paid generation.
+   if(row.status==="shutdown_attention"||Date.parse(row.deadline)<Date.now()-30000){
+    const off=await stopAndVerify();if(off)await patch(row.id,row.status,{status:row.output_key?"ready":"failed",gpu_off:true,error_code:row.output_key?null:"interrupted_job"});
+   }
+  }catch(e){console.error("world_ai_tick_failed",String(e?.message||e).slice(0,100));}
+  finally{running=false;}
+ }
+ const timer=setInterval(()=>{void tick();},5000);timer.unref?.();
+ return async function handle(req,res,url){
+  if(url.pathname!=="/viral/world-ai")return false;
+  const cfg=config();
+  try{
+   if(req.method==="GET"){
+    if(cfg.missing.length||!cfg.enabled){json(res,200,{enabled:false,missing:cfg.missing,jobs:[]});return true;}
+    const rows=await db("world_ai_jobs?select=*&order=created_at.desc&limit=30");
+    let gpu="unknown";try{gpu=(await pod()).status;}catch{}
+    json(res,200,{enabled:true,gpu,jobs:rows.map(present)});return true;
+   }
+   if(req.method!=="POST"){json(res,405,{error:"method_not_allowed"});return true;}
+   if(!cfg.enabled||cfg.missing.length){json(res,503,{error:"world_ai_not_configured",missing:cfg.missing});return true;}
+   let input;try{input=validateWorldInput(await body(req));}catch{json(res,400,{error:"invalid_prompt_or_reference"});return true;}
+   const old=await get(input.id);
+   if(old){if(old.prompt!==input.prompt||old.reference_sha!==(input.reference?.hash??null)){json(res,409,{error:"request_conflict"});return true;}json(res,200,{job:present(old)});return true;}
+   if((await db("world_ai_jobs?status=in.(queued,starting,generating,saving,shutdown_attention)&select=id&limit=1")).length){json(res,409,{error:"world_ai_busy"});return true;}
+   await r2request("HEAD","");
+   let ref=null;if(input.reference){ref=await putVerified("world-ai/input/"+input.id+"."+input.reference.ext,input.reference.b,input.reference.type);}
+   try{
+    const a=await db("world_ai_jobs","POST",{id:input.id,prompt:input.prompt,seed:randomBytes(4).readUInt32BE(),reference_key:ref?.key??null,reference_sha:ref?.hash??null,status:"queued"});
+    json(res,202,{job:present(a[0])});
+   }catch{const found=await get(input.id);if(found&&found.prompt===input.prompt&&found.reference_sha===(input.reference?.hash??null))json(res,200,{job:present(found)});else json(res,409,{error:"world_ai_busy"});}
+   return true;
+  }catch{json(res,503,{error:"world_ai_unavailable"});return true;}
+ };
+}
