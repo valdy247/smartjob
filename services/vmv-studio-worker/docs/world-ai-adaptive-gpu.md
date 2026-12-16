@@ -1,0 +1,9 @@
+# World AI adaptive GPU pilot
+One private job at a time; 576×1024, 5 seconds (121 frames at 24fps), Wan2.2 TI2V 5B. No publishing or Cartoon Lab mutations.
+- The dedicated global volume contains only immutable model checkpoints, a pinned ComfyUI source archive and a byte-count/SHA-256 manifest. Each GPU copies and verifies the assets on its temporary local disk. It never installs the environment on object-backed storage.
+- Each authorized job queries Secure Pod stock for CUDA 13.2, >=24 GB VRAM, >=40 GB host RAM, >=4 vCPU, and a listed GPU rate <= $1/hr. Among supported NVIDIA types, ascending hourly price is the primary order; availability and VRAM break ties. A specific capacity rejection may try the next candidate; ambiguous creates or permissions errors are not retried.
+- Disposable pods have a deterministic job name, strict volume ownership check, unique create idempotency key, private local ComfyUI, no exposed ports, no restart, and a native 15-minute stop deadline specified on creation. Actual returned GPU price and stop deadline are verified. The worker reconciles uncertain outcomes and will not accept another paid job while one is active.
+- Outputs are SHA-256 verified in private Cloudflare R2 before the pod is terminated; ready requires confirmed removal. Recovery uses the job name and persisted RunPod ID and does not resubmit an interrupted render.
+- Global storage has account-level free allocation and separately metered requests. The historic RTX 4090 host-local pod remains stopped and untouched until separately reviewed for safe removal.
+- GPU rate is an hourly estimate, not a guaranteed per-clip cost. Startup, storage, actual render duration and transfer vary.
+- Run `node --test world-ai-service.test.mjs` before release. Paid generation still requires owner consent in the UI.

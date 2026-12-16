@@ -24,3 +24,41 @@ test("disabled service rejects POST without accessing database or GPU",async()=>
 });
 
 test("start request carries its stop deadline",()=>{assert.deepEqual(startPayload(Date.parse("2026-12-16T17:15:00Z")),{stopAt:"2026-12-16T17:15:00.000Z"});});
+
+import {rankGpus,createCompute,WORLD_VOLUME,bootScript} from "./world-ai-compute.mjs";
+const gpu=(id,rate,more={})=>({id,name:id,manufacturer:"NVIDIA",memory:24,secure:true,availability:"HIGH",price:{secure:rate},cudaVersions:[{version:"13.2",available:true}],...more});
+const cheap=gpu("NVIDIA GeForce RTX 3090",0.5),next=gpu("NVIDIA A40",0.59,{memory:48});
+test("selects cheapest available eligible NVIDIA, excludes upgrade beyond the limit",()=>{
+ assert.deepEqual(rankGpus([next,cheap,gpu("NVIDIA GeForce RTX 4090",0.1,{memory:16}),gpu("NVIDIA RTX PRO 4000 Blackwell",0.2,{availability:"NONE"}),gpu("NVIDIA GeForce RTX 5090",1.1),gpu("NVIDIA L4",0.3,{cudaVersions:[{version:"12.8",available:true}]}),gpu("AMD MI300",0.1,{manufacturer:"AMD"})]).map(g=>g.id),[cheap.id,next.id]);
+});
+const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status});
+const deadline=Date.now()+900000;
+const fakePod=(candidate=next)=>({id:"temporary-pod",name:"vmv-world-ai-job-"+id,mounts:{global:[{volumeId:WORLD_VOLUME,path:"/models"}]},locked:false,restarts:{policy:"NEVER",terminateOnExit:false},gpu:{id:candidate.id,count:1},cost:candidate.price.secure,stopAt:new Date(deadline).toISOString()});
+test("allocation tries lower price first and only falls back after confirmed capacity rejection",async()=>{
+ const sent=[];let active=null;
+ const controller=createCompute({key:()=>"test",fetcher:async(url,opt)=>{
+  if(url.includes("catalog/gpus"))return json({gpus:[next,cheap]});
+  if(opt.method==="POST"){const body=JSON.parse(opt.body);sent.push(body);if(body.gpu.id===cheap.id)return json({detail:"no available GPU capacity"},400);active=fakePod();return json(active,201);}
+  if(url.includes("pods?"))return json({pods:active?[active]:[]});
+  return json(active);
+ }});
+ const got=await controller.allocate(id,deadline);
+ assert.equal(got.id,"temporary-pod");assert.deepEqual(sent.map(b=>b.gpu.id),[cheap.id,next.id]);
+ for(const b of sent){assert.equal(b.stopAt,new Date(deadline).toISOString());assert.equal(b.mounts.global[0].volumeId,WORLD_VOLUME);assert.deepEqual(b.ports,[]);assert.equal(b.restarts.policy,"NEVER");assert.equal(b.gpu.minRamPerGpu,40);}
+});
+test("ambiguous create is never replayed on another GPU",async()=>{
+ let n=0;
+ const controller=createCompute({key:()=>"test",fetcher:async(url,opt)=>{if(url.includes("catalog"))return json({gpus:[next,cheap]});if(opt.method==="POST"){n++;throw Error("connection lost");}return json({pods:[]});}});
+ await assert.rejects(controller.allocate(id,deadline),/runpod_create_uncertain/);assert.equal(n,1);
+});
+test("termination is limited to this job and verified after deletion",async()=>{
+ let active=fakePod(),deleted=[];
+ const another={...fakePod(),id:"unrelated",name:"another-project"};
+ const controller=createCompute({key:()=>"test",sleep:async()=>{},fetcher:async(url,opt)=>{
+ if(opt.method==="DELETE"){deleted.push(url);active=null;return new Response(null,{status:204});}
+ if(url.includes("pods?"))return json({pods:[...(active?[active]:[]),another]});
+ return json({detail:"not found"},404);
+ }});
+ assert.equal(await controller.terminate(id,"temporary-pod"),true);assert.equal(deleted.length,1);assert.ok(deleted[0].endsWith("temporary-pod"));
+});
+test("bootstrap verifies cached models before using local inference",()=>{assert.match(bootScript,/manifest\.json/);assert.match(bootScript,/sha256/);assert.match(bootScript,/127\.0\.0\.1/);});

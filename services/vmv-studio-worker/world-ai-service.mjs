@@ -2,20 +2,19 @@
 import {createHash,createHmac,randomBytes,randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {buildWorldWorkflow} from "./world-ai-prototype.mjs";
+import {createCompute,ROOT} from "./world-ai-compute.mjs";
+const compute=createCompute();
 const sha=x=>createHash("sha256").update(x).digest("hex");
 const mac=(key,value)=>createHmac("sha256",key).update(value).digest();
 const enc=x=>encodeURIComponent(x).replace(/[!'()*]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
 const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x);
 const active=["queued","starting","generating","saving","shutdown_attention"];
 const env=()=>process.env;
-const POD="crjl92hujgjxz7", ROOT="/workspace/vmv-world-ai/ComfyUI";
-const STOPPED=new Set(["EXITED"]);
 const MAX=15*1024*1024, CHUNK=300*1024;
 const nowISO=()=>new Date().toISOString();
 function config(e=env()){
  const fields=["VMV_RUNPOD_API_KEY","VMV_R2_ACCOUNT_ID","VMV_R2_ACCESS_KEY_ID","VMV_R2_SECRET_ACCESS_KEY","VMV_R2_BUCKET"];
  const missing=fields.filter(k=>!e[k]?.trim());
- if(e.VMV_WORLD_POD_ID!==POD)missing.push("VMV_WORLD_POD_ID");
  if(e.VMV_R2_ACCOUNT_ID&&!/^[a-f0-9]{32}$/.test(e.VMV_R2_ACCOUNT_ID))missing.push("invalid_r2_account");
  if(e.VMV_R2_BUCKET&&e.VMV_R2_BUCKET!=="vmv-media")missing.push("invalid_r2_bucket");
  return {enabled:e.VMV_WORLD_AI_ENABLED==="true",missing};
@@ -52,52 +51,29 @@ async function verifyWritable(id){
  try{await putVerified(key,Buffer.from("vmv-world-ai-storage-probe"),"text/plain");}
  finally{await r2request("DELETE",key);}
 }
-function assertIdle(p){
- if(!STOPPED.has(p.status)||!p.actions?.includes("start")||p.locked!==false||p.restarts?.policy!=="NEVER"||p.restarts?.terminateOnExit!==false||!Number.isFinite(Number(p.cost))||Number(p.cost)>1)throw Error("pod_not_idle_or_price_changed");
-}
 export function startPayload(deadline){return {stopAt:new Date(deadline).toISOString()};}
 async function startupPreflight(){
  if(env().VMV_WORLD_AI_PREFLIGHT!=="true")return;
- const cfg=config();
- if(cfg.missing.length){console.info("world_ai_preflight_missing",cfg.missing.join(","));return;}
- let r2Ok=false,runpodOk=false;
- try{await verifyWritable(randomUUID());r2Ok=true;}catch(e){console.error("world_ai_preflight_r2_failed",String(e?.message||"unknown").slice(0,100));}
- try{const p=await pod();assertIdle(p);runpodOk=true;}catch(e){console.error("world_ai_preflight_runpod_failed",String(e?.message||"unknown").slice(0,100));}
- console.info("world_ai_preflight",JSON.stringify({r2Ok,runpodOk,gpuStarted:false}));
+ const cfg=config();if(cfg.missing.length){console.info("world_ai_preflight_missing",cfg.missing.join(","));return;}
+ try{await verifyWritable(randomUUID());const g=await compute.catalog();console.info("world_ai_preflight",JSON.stringify({r2Ok:true,gpuStarted:false,compatible:g.length,cheapest:g[0]?.name,rate:g[0]?.price.secure}));}catch(e){console.error("world_ai_preflight_failed",String(e?.message||"unknown").slice(0,100));}
 }
 async function readWorldBody(req){
  const chunks=[];let n=0;
  for await(const c of req){n+=c.length;if(n>2800000)throw Error("request_too_large");chunks.push(c);}
  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
-async function runpod(suffix="",method="GET",data){
- const r=await fetch("https://api.runpod.io/v2/pods/"+POD+suffix,{method,headers:{Authorization:"Bearer "+env().VMV_RUNPOD_API_KEY,"Content-Type":"application/json"},body:data===undefined?undefined:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(35000)});
- if(!r.ok){const err=Error("runpod_"+r.status);err.status=r.status;throw err;}return r.json();
-}
-async function pod(){const p=await runpod();if(p.id!==POD||p.name!=="vmv-world-ai-wan22-5b")throw Error("unexpected_pod");return p;}
-async function action(action,fields={}){return runpod("/action","POST",{action,...fields});}
-async function exec(command,timeoutSeconds=20){
- const r=await runpod("/exec","POST",{command,timeoutSeconds});
- if(r.timedOut||r.truncated||r.exitCode!==0)throw Error("pod_exec_failed");
- return r.stdout;
-}
 function deadlineCheck(deadline){if(Date.now()>=deadline-10000)throw Error("job_deadline");}
-async function stopAndVerify(){
- for(let i=0;i<5;i++){
-  try{const p=await pod();if(STOPPED.has(p.status))return true;
-   if(p.actions?.includes("stop"))await action("stop");
-  }catch{}
-  await delay(3000);
- }try{return STOPPED.has((await pod()).status);}catch{return false;}
-}
+async function stopAndVerify(row){try{return await compute.terminate(row.id,row.runpod_id);}catch(e){console.error("world_ai_shutdown_failed",String(e?.message||"unknown").slice(0,100));return false;}}
 const local="http://127.0.0.1:8188";
-async function ready(deadline){
+async function ready(pid,deadline){
+ const exec=(cmd,t)=>compute.exec(pid,cmd,t);
  while(Date.now()<deadline-30000){
   try{const out=await exec(["python","-c","import urllib.request; print(urllib.request.urlopen('"+local+"/system_stats',timeout=3).status)"],6);if(out.trim()==="200")return;}
   catch{}await delay(5000);
  }throw Error("comfy_startup_timeout");
 }
 async function render(row,deadline){
+ const exec=(cmd,t)=>compute.exec(row.runpod_id,cmd,t);
  const job={id:row.id,prompt:row.prompt,seed:Number(row.seed),style:"2.5D",seconds:5,width:576,height:1024};
  if(row.reference_key){
   const ext=row.reference_key.endsWith(".png")?".png":".jpg";
@@ -150,20 +126,18 @@ export function createWorldAIHandler({db,json}){
  let running=false;
  const get=async id=>(await db("world_ai_jobs?id=eq."+id+"&select=*"))[0];
  const patch=async(id,expected,p)=>{const a=await db("world_ai_jobs?id=eq."+id+"&status=eq."+expected,"PATCH",{...p,updated_at:nowISO()});if(a.length!==1)throw Error("world_job_conflict");return a[0];};
- const present=x=>({id:x.id,prompt:x.prompt,status:x.status,createdAt:x.created_at,gpuOff:x.gpu_off,error:x.error_code,videoUrl:x.status==="ready"&&x.output_key?r2("GET",x.output_key,3600):null,bytes:x.output_bytes});
+ const present=x=>({id:x.id,prompt:x.prompt,status:x.status,createdAt:x.created_at,gpuOff:x.gpu_off,error:x.error_code,videoUrl:x.status==="ready"&&x.output_key?r2("GET",x.output_key,3600):null,bytes:x.output_bytes,gpuModel:x.gpu_model,gpuRate:x.gpu_rate});
  async function processRow(row){
-  let owned=false,error=null,result=null;
+  let allocationAttempted=false,error=null,result=null;
   const deadline=Date.now()+15*60*1000;
   row=await patch(row.id,"queued",{status:"starting",deadline:new Date(deadline).toISOString()});
   try{
    await verifyWritable(row.id);
-   const p=await pod();assertIdle(p);
-   // RunPod accepts stopAt atomically with start: no crash window before arming.
-   owned=true;
-   await action("start",startPayload(deadline));
-   const guard=await pod();
-   if(!Number.isFinite(Date.parse(guard.stopAt))||Date.parse(guard.stopAt)>deadline+1000||Date.parse(guard.stopAt)<=Date.now()||guard.locked!==false||guard.restarts?.policy!=="NEVER"||Number(guard.cost)>1)throw Error("auto_stop_not_armed");
-   await ready(deadline);
+   allocationAttempted=true;
+   await compute.allocate(row.id,deadline,async p=>{
+    row=await patch(row.id,row.status,{runpod_id:p.id,gpu_model:p.gpu?.id,gpu_rate:p.cost});
+   });
+   await ready(row.runpod_id,deadline);
    row=await patch(row.id,row.status,{status:"generating"});
    const video=await render(row,deadline);
    row=await patch(row.id,row.status,{status:"saving"});
@@ -172,9 +146,9 @@ export function createWorldAIHandler({db,json}){
    row=await patch(row.id,row.status,{output_key:result.key,output_sha:result.hash,output_bytes:result.bytes});
   }catch(e){error=String(e?.message||"generation_failed").slice(0,100);}
   finally{
-   const off=owned?await stopAndVerify():false;
+   const off=allocationAttempted?await stopAndVerify(row):true;
    // Never mark a completed generation ready while GPU shutdown is uncertain.
-   if(owned&&!off){await patch(row.id,row.status,{status:"shutdown_attention",error_code:"gpu_shutdown_unverified"});return;}
+   if(allocationAttempted&&(!off||error==="runpod_create_uncertain")){await patch(row.id,row.status,{status:"shutdown_attention",error_code:error==="runpod_create_uncertain"?"runpod_create_uncertain":"gpu_shutdown_unverified"});return;}
    await patch(row.id,row.status,{status:result&&!error&&off?"ready":"failed",gpu_off:off,error_code:error||(!result?"generation_failed":null)});
   }
  }
@@ -186,8 +160,8 @@ export function createWorldAIHandler({db,json}){
    const row=rows[0];if(!row)return;
    if(row.status==="queued"){if(config().enabled)await processRow(row);return;}
    // Only expired jobs are reclaimed. Never re-submit a paid generation.
-   if(row.status==="shutdown_attention"||Date.parse(row.deadline)<Date.now()-30000){
-    const off=await stopAndVerify();if(off)await patch(row.id,row.status,{status:row.output_key?"ready":"failed",gpu_off:true,error_code:row.output_key?null:"interrupted_job"});
+   if((row.status==="shutdown_attention"&&row.error_code!=="runpod_create_uncertain")||Date.parse(row.deadline)<Date.now()-30000){
+    const off=await stopAndVerify(row);if(off)await patch(row.id,row.status,{status:row.output_key?"ready":"failed",gpu_off:true,error_code:row.output_key?null:(row.error_code||"interrupted_job")});
    }
   }catch(e){console.error("world_ai_tick_failed",String(e?.message||e).slice(0,100));}
   finally{running=false;}
@@ -201,7 +175,7 @@ export function createWorldAIHandler({db,json}){
    if(req.method==="GET"){
     if(cfg.missing.length||!cfg.enabled){json(res,200,{enabled:false,missing:cfg.missing,jobs:[]});return true;}
     const rows=await db("world_ai_jobs?select=*&order=created_at.desc&limit=30");
-    let gpu="unknown";try{gpu=(await pod()).status;}catch{}
+    let gpu="EXITED";const current=rows.find(x=>active.includes(x.status));if(current){try{const pods=await compute.find(current.id);gpu=pods.some(p=>["RUNNING","STARTING","PROVISIONING"].includes(p.status))?"RUNNING":current.status==="shutdown_attention"?"unknown":"EXITED";}catch{gpu="unknown";}}
     json(res,200,{enabled:true,gpu,jobs:rows.map(present)});return true;
    }
    if(req.method!=="POST"){json(res,405,{error:"method_not_allowed"});return true;}
