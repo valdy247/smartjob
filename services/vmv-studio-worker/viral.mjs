@@ -13,6 +13,7 @@ import {createCinemaOwnerWidget} from "./cinema-owner-widget.mjs";
 import {validateDirected,fingerprintDirected,renderDirectedMedia,directedId} from "./directed-render.mjs";
 import {createDirectedCheckpoints} from "./directed-checkpoints.mjs";
 import {createGPTPlanHandler} from "./gpt-plan.mjs";
+import {createWorldAIHandler} from "./world-ai-service.mjs";
 import {createDraftQueue} from "./gpt-plan-draft.mjs";
 import sharp from "sharp";
 import {createServer as unused} from "node:http";
@@ -322,6 +323,7 @@ async function approveDirected(id,confirmed){
 }
 const handleChatGPTBridge=createMcpBridge({db,dbHeaders,storeVideo,enqueueDirected,getDirectedVideo,approveDirected,readFacebookInsights,manageDraft:createDraftQueue({db}),youtubeStatus:async(a)=>a?.id?readYouTubeReceipt(a.id,db):youtubeRelay("POST",{action:"analytics"}),youtubePublish:async(a)=>youtubeRelay("POST",validateYouTubeCommand(a))});
 const handleGPTPlan=createGPTPlanHandler({db,dbHeaders});
+const handleWorldAI=createWorldAIHandler({db,json});
 export async function handleViralRequest(req,res){if(await handleChatGPTBridge(req,res))return true;const url=new URL(req.url,"http://localhost");if(!url.pathname.startsWith("/viral/"))return false;
 if(url.pathname==="/viral/health"){let database=false;try{await db("settings?select=id&limit=1");database=true;}catch{}json(res,200,{service:"vmv-viral",database,ready:Boolean(database&&process.env.VMV_VIRAL_SECRET&&process.env.ELEVENLABS_API_KEY&&process.env.OPENAI_API_KEY)});return true;}
 prune();const parts=url.pathname.split("/").filter(Boolean);let job=jobs.get(parts[2]);
@@ -341,6 +343,7 @@ if(parts.length===4&&parts[1]==="jobs"&&parts[3]==="video"&&["GET","HEAD"].inclu
  return true;
 }
 if(!auth(req)){json(res,401,{error:"Unauthorized"});return true;}
+if(await handleWorldAI(req,res,url))return true;
 if(req.method==="DELETE"&&url.pathname==="/viral/library"){
  if(!tryCommercialSlot()){json(res,409,{error:"El servidor está procesando otro video. Intenta nuevamente."});return true;}
  try{
