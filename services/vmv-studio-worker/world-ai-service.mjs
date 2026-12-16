@@ -122,15 +122,53 @@ export function validateWorldInput(x){
  }
  return {id:x.id,prompt,reference};
 }
+// A batch is an owner-authorized set of 2–3 distinct clips. The parent alone owns the GPU.
+export function normalizeWorldBatch(value,parentId){
+ if(value==null)return null;
+ if(!Array.isArray(value)||value.length<2||value.length>3)throw Error("invalid_world_batch");
+ const ids=new Set([parentId]);
+ return value.map(c=>{
+  if(!c||!uuid(c.id)||ids.has(c.id)||typeof c.prompt!=="string"||!c.prompt.trim()||c.prompt.length>2000||!Number.isInteger(c.seed)||c.seed<0||c.seed>4294967295)throw Error("invalid_world_batch");
+  ids.add(c.id);
+  const base={id:c.id,prompt:c.prompt.trim(),seed:c.seed};
+  if(c.output_key==="world-ai/videos/"+c.id+".mp4"&&typeof c.output_sha==="string"&&/^[a-f0-9]{64}$/.test(c.output_sha)&&Number.isInteger(c.output_bytes)&&c.output_bytes>0&&c.output_bytes<=MAX){Object.assign(base,{output_key:c.output_key,output_sha:c.output_sha,output_bytes:c.output_bytes});}
+  return base;
+ });
+}
+export function worldBatchDeadline(count,now=Date.now()){
+ if(!Number.isInteger(count)||count<1||count>3)throw Error("invalid_world_batch");
+ return now+count*15*60*1000;
+}
+export function worldBatchViews(row){
+ const clips=normalizeWorldBatch(row.batch_clips,row.id);
+ if(!clips)return [row];
+ const final=!active.includes(row.status);
+ return clips.map((clip,i)=>{
+  const complete=!!clip.output_key;
+  let status,error=null;
+  if(final){status=complete&&row.gpu_off?"ready":"failed";error=status==="failed"?(row.error_code||"generation_failed"):null;}
+  else if(row.status==="shutdown_attention"){status="shutdown_attention";error=row.error_code;}
+  else if(complete)status="saving";
+  else if(i===Number(row.batch_index??0))status=row.status;
+  else status="queued";
+  return {...row,id:clip.id,prompt:clip.prompt,status,error_code:error,output_key:clip.output_key??null,output_bytes:clip.output_bytes??null,batch_id:row.id,batch_position:i+1,batch_total:clips.length,batch_saved:complete};
+ });
+}
+
 export function createWorldAIHandler({db,json}){
  let running=false;
  const get=async id=>(await db("world_ai_jobs?id=eq."+id+"&select=*"))[0];
  const patch=async(id,expected,p)=>{const a=await db("world_ai_jobs?id=eq."+id+"&status=eq."+expected,"PATCH",{...p,updated_at:nowISO()});if(a.length!==1)throw Error("world_job_conflict");return a[0];};
- const present=x=>({id:x.id,prompt:x.prompt,status:x.status,createdAt:x.created_at,gpuOff:x.gpu_off,error:x.error_code,videoUrl:x.status==="ready"&&x.output_key?r2("GET",x.output_key,3600):null,bytes:x.output_bytes,gpuModel:x.gpu_model,gpuRate:x.gpu_rate});
+ const present=x=>({id:x.id,prompt:x.prompt,status:x.status,createdAt:x.created_at,gpuOff:x.gpu_off,error:x.error_code,videoUrl:x.status==="ready"&&x.output_key?r2("GET",x.output_key,3600):null,bytes:x.output_bytes,gpuModel:x.gpu_model,gpuRate:x.gpu_rate,batchId:x.batch_id,batchPosition:x.batch_position,batchTotal:x.batch_total,batchSaved:x.batch_saved??false});
  async function processRow(row){
+  let batch;try{batch=normalizeWorldBatch(row.batch_clips,row.id);}catch{
+   await patch(row.id,"queued",{status:"failed",gpu_off:true,error_code:"invalid_world_batch"});return;
+  }
+  // Only queued rows with no previously-produced clips may start a paid session.
+  if(batch?.some(c=>c.output_key)){await patch(row.id,"queued",{status:"failed",gpu_off:true,error_code:"invalid_world_batch"});return;}
   let allocationAttempted=false,error=null,result=null;
-  const deadline=Date.now()+15*60*1000;
-  row=await patch(row.id,"queued",{status:"starting",deadline:new Date(deadline).toISOString()});
+  const deadline=worldBatchDeadline(batch?.length??1);
+  row=await patch(row.id,"queued",{status:"starting",deadline:new Date(deadline).toISOString(),...(batch?{batch_index:0}:{})});
   try{
    await verifyWritable(row.id);
    allocationAttempted=true;
@@ -138,18 +176,28 @@ export function createWorldAIHandler({db,json}){
     row=await patch(row.id,row.status,{runpod_id:p.id,gpu_model:p.gpu?.id,gpu_rate:p.cost});
    });
    await ready(row.runpod_id,deadline);
-   row=await patch(row.id,row.status,{status:"generating"});
-   const video=await render(row,deadline);
-   row=await patch(row.id,row.status,{status:"saving"});
-   deadlineCheck(deadline);
-   result=await putVerified("world-ai/videos/"+row.id+".mp4",video,"video/mp4");
-   row=await patch(row.id,row.status,{output_key:result.key,output_sha:result.hash,output_bytes:result.bytes});
+   const clips=batch??[{id:row.id,prompt:row.prompt,seed:Number(row.seed)}];
+   for(let i=0;i<clips.length;i++){
+    deadlineCheck(deadline);
+    const clip=clips[i];
+    row=await patch(row.id,row.status,{status:"generating",...(batch?{batch_index:i}:{})});
+    const run=batch?{...row,...clip,reference_key:null,reference_sha:null}:row;
+    // Never overlap or replay a generation, even on failure. Reuse the one running ComfyUI.
+    const video=await render(run,Math.min(deadline,Date.now()+15*60*1000));
+    row=await patch(row.id,row.status,{status:"saving"});
+    deadlineCheck(deadline);
+    const stored=await putVerified("world-ai/videos/"+clip.id+".mp4",video,"video/mp4");
+    const metadata={output_key:stored.key,output_sha:stored.hash,output_bytes:stored.bytes};
+    if(batch){batch[i]={...clip,...metadata};row=await patch(row.id,row.status,{batch_clips:batch});}
+    else row=await patch(row.id,row.status,metadata);
+    result=stored;
+   }
   }catch(e){error=String(e?.message||"generation_failed").slice(0,100);}
   finally{
    const off=allocationAttempted?await stopAndVerify(row):true;
-   // Never mark a completed generation ready while GPU shutdown is uncertain.
    if(allocationAttempted&&(!off||error==="runpod_create_uncertain")){await patch(row.id,row.status,{status:"shutdown_attention",error_code:error==="runpod_create_uncertain"?"runpod_create_uncertain":"gpu_shutdown_unverified"});return;}
-   await patch(row.id,row.status,{status:result&&!error&&off?"ready":"failed",gpu_off:off,error_code:error||(!result?"generation_failed":null)});
+   const complete=batch?batch.every(c=>c.output_key):!!result;
+   await patch(row.id,row.status,{status:complete&&!error&&off?"ready":"failed",gpu_off:off,error_code:error||(complete?null:"generation_failed")});
   }
  }
  async function tick(){
@@ -161,7 +209,7 @@ export function createWorldAIHandler({db,json}){
    if(row.status==="queued"){if(config().enabled)await processRow(row);return;}
    // Only expired jobs are reclaimed. Never re-submit a paid generation.
    if((row.status==="shutdown_attention"&&row.error_code!=="runpod_create_uncertain")||Date.parse(row.deadline)<Date.now()-30000){
-    const off=await stopAndVerify(row);if(off)await patch(row.id,row.status,{status:row.output_key?"ready":"failed",gpu_off:true,error_code:row.output_key?null:(row.error_code||"interrupted_job")});
+    const off=await stopAndVerify(row);if(off){let complete=!!row.output_key;try{const batch=normalizeWorldBatch(row.batch_clips,row.id);if(batch)complete=batch.every(c=>c.output_key);}catch{complete=false;}await patch(row.id,row.status,{status:complete?"ready":"failed",gpu_off:true,error_code:complete?null:(row.error_code||"interrupted_job")});}
    }
   }catch(e){console.error("world_ai_tick_failed",String(e?.message||e).slice(0,100));}
   finally{running=false;}
@@ -176,7 +224,7 @@ export function createWorldAIHandler({db,json}){
     if(cfg.missing.length||!cfg.enabled){json(res,200,{enabled:false,missing:cfg.missing,jobs:[]});return true;}
     const rows=await db("world_ai_jobs?select=*&order=created_at.desc&limit=30");
     let gpu="EXITED";const current=rows.find(x=>active.includes(x.status));if(current){try{const pods=await compute.find(current.id);gpu=pods.some(p=>["RUNNING","STARTING","PROVISIONING"].includes(p.status))?"RUNNING":current.status==="shutdown_attention"?"unknown":"EXITED";}catch{gpu="unknown";}}
-    json(res,200,{enabled:true,gpu,jobs:rows.map(present)});return true;
+    json(res,200,{enabled:true,gpu,jobs:rows.flatMap(worldBatchViews).map(present)});return true;
    }
    if(req.method!=="POST"){json(res,405,{error:"method_not_allowed"});return true;}
    if(!cfg.enabled||cfg.missing.length){json(res,503,{error:"world_ai_not_configured",missing:cfg.missing});return true;}

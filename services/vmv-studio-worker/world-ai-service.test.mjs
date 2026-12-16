@@ -62,3 +62,23 @@ test("termination is limited to this job and verified after deletion",async()=>{
  assert.equal(await controller.terminate(id,"temporary-pod"),true);assert.equal(deleted.length,1);assert.ok(deleted[0].endsWith("temporary-pod"));
 });
 test("bootstrap verifies cached models before using local inference",()=>{assert.match(bootScript,/manifest\.json/);assert.match(bootScript,/sha256/);assert.match(bootScript,/127\.0\.0\.1/);});
+
+import {normalizeWorldBatch,worldBatchDeadline,worldBatchViews} from "./world-ai-service.mjs";
+const batchIds=["12345678-1234-1234-1234-123456789012","12345678-1234-1234-1234-123456789013","12345678-1234-1234-1234-123456789014"];
+const batch=batchIds.map((id,i)=>({id,prompt:"Scene "+i,seed:i}));
+test("batch session has a maximum 45 minute deadline, one parent",()=>{
+ assert.equal(worldBatchDeadline(3,0),45*60*1000);
+ assert.equal(worldBatchDeadline(1,0),15*60*1000);
+ assert.throws(()=>worldBatchDeadline(4,0));
+ assert.equal(normalizeWorldBatch(batch,id).length,3);
+ assert.throws(()=>normalizeWorldBatch([...batch,batch[0]],id));
+ assert.throws(()=>normalizeWorldBatch([batch[0],batch[0]],id));
+});
+test("each batch result becomes visible independently only after confirmed shutdown",()=>{
+ const clips=batch.map((c,i)=>i===0?{...c,output_key:"world-ai/videos/"+c.id+".mp4",output_sha:"a".repeat(64),output_bytes:1234}:c);
+ const row={id,status:"generating",batch_index:1,batch_clips:clips,gpu_off:false};
+ assert.deepEqual(worldBatchViews(row).map(x=>x.status),["saving","generating","queued"]);
+ assert.equal(worldBatchViews(row)[0].batch_saved,true);
+ assert.deepEqual(worldBatchViews({...row,status:"failed",gpu_off:true,error_code:"job_deadline"}).map(x=>x.status),["ready","failed","failed"]);
+ assert.deepEqual(worldBatchViews({...row,status:"shutdown_attention",error_code:"gpu_shutdown_unverified"}).map(x=>x.status),["shutdown_attention","shutdown_attention","shutdown_attention"]);
+});
