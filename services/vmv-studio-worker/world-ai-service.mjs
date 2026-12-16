@@ -22,7 +22,7 @@ function config(e=env()){
 }
 // S3 SigV4 presigned URLs. No permanent R2 credentials ever enter a browser or GPU.
 export function signR2(method,key,{account,bucket,access,secret},date=new Date(),expires=600){
- if(!/^[a-f0-9]{32}$/.test(account)||!/^[a-z0-9-]{3,63}$/.test(bucket)||!access||!secret||!["GET","PUT","HEAD"].includes(method)||expires<1||expires>3600)throw Error("r2_sign_invalid");
+ if(!/^[a-f0-9]{32}$/.test(account)||!/^[a-z0-9-]{3,63}$/.test(bucket)||!access||!secret||!["GET","PUT","HEAD","DELETE"].includes(method)||expires<1||expires>3600)throw Error("r2_sign_invalid");
  const host=account+".r2.cloudflarestorage.com";
  const stamp=date.toISOString().replace(/[:-]|\.\d{3}/g,""),day=stamp.slice(0,8),scope=day+"/auto/s3/aws4_request";
  const path="/"+enc(bucket)+(key?"/"+key.split("/").map(enc).join("/"):"");
@@ -46,6 +46,16 @@ async function putVerified(key,buf,type){
  const got=Buffer.from(await (await r2request("GET",key)).arrayBuffer());
  if(sha(got)!==sha(buf))throw Error("r2_hash_mismatch");
  return {key,bytes:buf.length,hash:sha(buf)};
+}
+async function verifyWritable(id){
+ const key="world-ai/checks/"+id+".txt";
+ await putVerified(key,Buffer.from("vmv-world-ai-storage-probe"),"text/plain");
+ await r2request("DELETE",key);
+}
+async function readWorldBody(req){
+ const chunks=[];let n=0;
+ for await(const c of req){n+=c.length;if(n>2800000)throw Error("request_too_large");chunks.push(c);}
+ return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 async function runpod(suffix="",method="GET",data){
  const r=await fetch("https://api.runpod.io/v2/pods/"+POD+suffix,{method,headers:{Authorization:"Bearer "+env().VMV_RUNPOD_API_KEY,"Content-Type":"application/json"},body:data===undefined?undefined:JSON.stringify(data),redirect:"error",signal:AbortSignal.timeout(35000)});
@@ -85,7 +95,8 @@ async function render(row,deadline){
  }
  const workflow=buildWorldWorkflow(job);
  // A lost submit is never replayed automatically.
- const submit=await exec(["python","-c","import json,sys,urllib.request; p=json.loads(sys.argv[1]); r=urllib.request.Request('"+local+"/prompt',data=json.dumps({'prompt':p,'client_id':sys.argv[2]}).encode(),headers={'Content-Type':'application/json'}); print(urllib.request.urlopen(r,timeout=10).read().decode())",JSON.stringify(workflow),row.id],15);
+ const parts=JSON.stringify(workflow).match(/[\s\S]{1,1500}/gu);
+ const submit=await exec(["python","-c","import json,sys,urllib.request; p=json.loads(''.join(sys.argv[2:])); r=urllib.request.Request('"+local+"/prompt',data=json.dumps({'prompt':p,'client_id':sys.argv[1]}).encode(),headers={'Content-Type':'application/json'}); print(urllib.request.urlopen(r,timeout=10).read().decode())",row.id,...parts],15);
  const id=JSON.parse(submit).prompt_id;if(!uuid(id))throw Error("comfy_submission_failed");
  let file;
  while(!file){deadlineCheck(deadline);
@@ -122,7 +133,7 @@ export function validateWorldInput(x){
  }
  return {id:x.id,prompt,reference};
 }
-export function createWorldAIHandler({db,json,body}){
+export function createWorldAIHandler({db,json}){
  let running=false;
  const get=async id=>(await db("world_ai_jobs?id=eq."+id+"&select=*"))[0];
  const patch=async(id,expected,p)=>{const a=await db("world_ai_jobs?id=eq."+id+"&status=eq."+expected,"PATCH",{...p,updated_at:nowISO()});if(a.length!==1)throw Error("world_job_conflict");return a[0];};
@@ -133,6 +144,7 @@ export function createWorldAIHandler({db,json,body}){
   row=await patch(row.id,"queued",{status:"starting",deadline:new Date(deadline).toISOString()});
   try{
    await r2request("HEAD","");
+   await verifyWritable(row.id);
    const p=await pod();
    if(!STOPPED.has(p.status)||!p.actions?.includes("start")||!Number.isFinite(Number(p.cost))||Number(p.cost)>1)throw Error("pod_not_idle_or_price_changed");
    owned=true;
@@ -180,7 +192,7 @@ export function createWorldAIHandler({db,json,body}){
    }
    if(req.method!=="POST"){json(res,405,{error:"method_not_allowed"});return true;}
    if(!cfg.enabled||cfg.missing.length){json(res,503,{error:"world_ai_not_configured",missing:cfg.missing});return true;}
-   let input;try{input=validateWorldInput(await body(req));}catch{json(res,400,{error:"invalid_prompt_or_reference"});return true;}
+   let input;try{input=validateWorldInput(await readWorldBody(req));}catch{json(res,400,{error:"invalid_prompt_or_reference"});return true;}
    const old=await get(input.id);
    if(old){if(old.prompt!==input.prompt||old.reference_sha!==(input.reference?.hash??null)){json(res,409,{error:"request_conflict"});return true;}json(res,200,{job:present(old)});return true;}
    if((await db("world_ai_jobs?status=in.(queued,starting,generating,saving,shutdown_attention)&select=id&limit=1")).length){json(res,409,{error:"world_ai_busy"});return true;}
