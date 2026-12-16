@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {signR2,validateWorldInput,createWorldAIHandler} from "./world-ai-service.mjs";
+import {signR2,validateWorldInput,createWorldAIHandler,startPayload} from "./world-ai-service.mjs";
 import {buildWorldWorkflow} from "./world-ai-prototype.mjs";
 const id="cfe68bcd-a454-43b3-8a08-554f7e2be29b";
-test("R2 signature matches independent botocore S3SigV4QueryAuth reference",()=>{
+test("R2 signature matches independent Python HMAC-SHA256 reference",()=>{
  const url=new URL(signR2("GET","world-ai/test clip.mp4",{account:"0123456789abcdef0123456789abcdef",bucket:"vmv-media",access:"test-access-key",secret:"test-secret-key"},new Date("2026-12-16T17:00:00Z"),600));
  assert.equal(url.searchParams.get("X-Amz-Signature"),"a6278027a1a0074d1283acb45073a009cd10f32be3b4ef29933bb252a835f7d0");
 });
@@ -22,3 +22,5 @@ test("disabled service rejects POST without accessing database or GPU",async()=>
   assert.equal(await h({method:"POST"},{},new URL("http://localhost/viral/world-ai")),true);assert.equal(called,0);
  }finally{if(prior===undefined)delete process.env.VMV_WORLD_AI_ENABLED;else process.env.VMV_WORLD_AI_ENABLED=prior;}
 });
+
+test("start request carries its stop deadline",()=>{assert.deepEqual(startPayload(Date.parse("2026-12-16T17:15:00Z")),{stopAt:"2026-12-16T17:15:00.000Z"});});
