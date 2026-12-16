@@ -155,6 +155,7 @@ export function createWorldAIHandler({db,json}){
    row=await patch(row.id,row.status,{status:"generating"});
    const video=await render(row,deadline);
    row=await patch(row.id,row.status,{status:"saving"});
+   deadlineCheck(deadline);
    result=await putVerified("world-ai/videos/"+row.id+".mp4",video,"video/mp4");
    row=await patch(row.id,row.status,{output_key:result.key,output_sha:result.hash,output_bytes:result.bytes});
   }catch(e){error=String(e?.message||"generation_failed").slice(0,100);}
@@ -197,7 +198,7 @@ export function createWorldAIHandler({db,json}){
    if(old){if(old.prompt!==input.prompt||old.reference_sha!==(input.reference?.hash??null)){json(res,409,{error:"request_conflict"});return true;}json(res,200,{job:present(old)});return true;}
    if((await db("world_ai_jobs?status=in.(queued,starting,generating,saving,shutdown_attention)&select=id&limit=1")).length){json(res,409,{error:"world_ai_busy"});return true;}
    await r2request("HEAD","");
-   let ref=null;if(input.reference){ref=await putVerified("world-ai/input/"+input.id+"."+input.reference.ext,input.reference.b,input.reference.type);}
+   let ref=null;if(input.reference){ref=await putVerified("world-ai/input/"+input.id+"-"+input.reference.hash+"."+input.reference.ext,input.reference.b,input.reference.type);}
    try{
     const a=await db("world_ai_jobs","POST",{id:input.id,prompt:input.prompt,seed:randomBytes(4).readUInt32BE(),reference_key:ref?.key??null,reference_sha:ref?.hash??null,status:"queued"});
     json(res,202,{job:present(a[0])});
