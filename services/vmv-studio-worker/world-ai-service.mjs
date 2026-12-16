@@ -1,5 +1,5 @@
 // Dedicated private World AI pilot. Never uses or mutates Cartoon Lab queues.
-import {createHash,createHmac,randomBytes} from "node:crypto";
+import {createHash,createHmac,randomBytes,randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {buildWorldWorkflow} from "./world-ai-prototype.mjs";
 const sha=x=>createHash("sha256").update(x).digest("hex");
@@ -9,7 +9,7 @@ const uuid=x=>typeof x==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const active=["queued","starting","generating","saving","shutdown_attention"];
 const env=()=>process.env;
 const POD="crjl92hujgjxz7", ROOT="/workspace/vmv-world-ai/ComfyUI";
-const STOPPED=new Set(["EXITED","ERROR"]);
+const STOPPED=new Set(["EXITED"]);
 const MAX=15*1024*1024, CHUNK=300*1024;
 const nowISO=()=>new Date().toISOString();
 function config(e=env()){
@@ -49,8 +49,21 @@ async function putVerified(key,buf,type){
 }
 async function verifyWritable(id){
  const key="world-ai/checks/"+id+".txt";
- await putVerified(key,Buffer.from("vmv-world-ai-storage-probe"),"text/plain");
- await r2request("DELETE",key);
+ try{await putVerified(key,Buffer.from("vmv-world-ai-storage-probe"),"text/plain");}
+ finally{await r2request("DELETE",key);}
+}
+function assertIdle(p){
+ if(!STOPPED.has(p.status)||!p.actions?.includes("start")||p.locked!==false||p.restarts?.policy!=="NEVER"||p.restarts?.terminateOnExit!==false||!Number.isFinite(Number(p.cost))||Number(p.cost)>1)throw Error("pod_not_idle_or_price_changed");
+}
+export function startPayload(deadline){return {stopAt:new Date(deadline).toISOString()};}
+async function startupPreflight(){
+ if(env().VMV_WORLD_AI_PREFLIGHT!=="true")return;
+ const cfg=config();
+ if(cfg.missing.length){console.info("world_ai_preflight_missing",cfg.missing.join(","));return;}
+ let r2Ok=false,runpodOk=false;
+ try{await verifyWritable(randomUUID());r2Ok=true;}catch(e){console.error("world_ai_preflight_r2_failed",String(e?.message||"unknown").slice(0,100));}
+ try{const p=await pod();assertIdle(p);runpodOk=true;}catch(e){console.error("world_ai_preflight_runpod_failed",String(e?.message||"unknown").slice(0,100));}
+ console.info("world_ai_preflight",JSON.stringify({r2Ok,runpodOk,gpuStarted:false}));
 }
 async function readWorldBody(req){
  const chunks=[];let n=0;
@@ -62,7 +75,7 @@ async function runpod(suffix="",method="GET",data){
  if(!r.ok){const err=Error("runpod_"+r.status);err.status=r.status;throw err;}return r.json();
 }
 async function pod(){const p=await runpod();if(p.id!==POD||p.name!=="vmv-world-ai-wan22-5b")throw Error("unexpected_pod");return p;}
-async function action(action){return runpod("/action","POST",{action});}
+async function action(action,fields={}){return runpod("/action","POST",{action,...fields});}
 async function exec(command,timeoutSeconds=20){
  const r=await runpod("/exec","POST",{command,timeoutSeconds});
  if(r.timedOut||r.truncated||r.exitCode!==0)throw Error("pod_exec_failed");
@@ -143,14 +156,13 @@ export function createWorldAIHandler({db,json}){
   const deadline=Date.now()+15*60*1000;
   row=await patch(row.id,"queued",{status:"starting",deadline:new Date(deadline).toISOString()});
   try{
-   await r2request("HEAD","");
    await verifyWritable(row.id);
-   const p=await pod();
-   if(!STOPPED.has(p.status)||!p.actions?.includes("start")||!Number.isFinite(Number(p.cost))||Number(p.cost)>1)throw Error("pod_not_idle_or_price_changed");
+   const p=await pod();assertIdle(p);
+   // RunPod accepts stopAt atomically with start: no crash window before arming.
    owned=true;
-   await action("start");
-   const guard=await runpod("","PATCH",{stopAt:new Date(deadline).toISOString(),restarts:{policy:"NEVER"}});
-   if(!guard.stopAt||Date.parse(guard.stopAt)>deadline+1000)throw Error("auto_stop_not_armed");
+   await action("start",startPayload(deadline));
+   const guard=await pod();
+   if(!Number.isFinite(Date.parse(guard.stopAt))||Date.parse(guard.stopAt)>deadline+1000||Date.parse(guard.stopAt)<=Date.now()||guard.locked!==false||guard.restarts?.policy!=="NEVER"||Number(guard.cost)>1)throw Error("auto_stop_not_armed");
    await ready(deadline);
    row=await patch(row.id,row.status,{status:"generating"});
    const video=await render(row,deadline);
@@ -167,12 +179,12 @@ export function createWorldAIHandler({db,json}){
   }
  }
  async function tick(){
-  if(running||!config().enabled||config().missing.length)return;
+  if(running||config().missing.length)return;
   running=true;
   try{
    const rows=await db("world_ai_jobs?status=in.(queued,starting,generating,saving,shutdown_attention)&order=created_at.asc&limit=1");
    const row=rows[0];if(!row)return;
-   if(row.status==="queued"){await processRow(row);return;}
+   if(row.status==="queued"){if(config().enabled)await processRow(row);return;}
    // Only expired jobs are reclaimed. Never re-submit a paid generation.
    if(row.status==="shutdown_attention"||Date.parse(row.deadline)<Date.now()-30000){
     const off=await stopAndVerify();if(off)await patch(row.id,row.status,{status:row.output_key?"ready":"failed",gpu_off:true,error_code:row.output_key?null:"interrupted_job"});
@@ -181,6 +193,7 @@ export function createWorldAIHandler({db,json}){
   finally{running=false;}
  }
  const timer=setInterval(()=>{void tick();},5000);timer.unref?.();
+ if(env().VMV_WORLD_AI_PREFLIGHT==="true")void startupPreflight();
  return async function handle(req,res,url){
   if(url.pathname!=="/viral/world-ai")return false;
   const cfg=config();
@@ -197,7 +210,7 @@ export function createWorldAIHandler({db,json}){
    const old=await get(input.id);
    if(old){if(old.prompt!==input.prompt||old.reference_sha!==(input.reference?.hash??null)){json(res,409,{error:"request_conflict"});return true;}json(res,200,{job:present(old)});return true;}
    if((await db("world_ai_jobs?status=in.(queued,starting,generating,saving,shutdown_attention)&select=id&limit=1")).length){json(res,409,{error:"world_ai_busy"});return true;}
-   await r2request("HEAD","");
+   await verifyWritable(input.id);
    let ref=null;if(input.reference){ref=await putVerified("world-ai/input/"+input.id+"-"+input.reference.hash+"."+input.reference.ext,input.reference.b,input.reference.type);}
    try{
     const a=await db("world_ai_jobs","POST",{id:input.id,prompt:input.prompt,seed:randomBytes(4).readUInt32BE(),reference_key:ref?.key??null,reference_sha:ref?.hash??null,status:"queued"});
