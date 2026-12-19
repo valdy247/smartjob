@@ -1,3 +1,4 @@
+import {dialogueToolDefinitions,isDialogueTool,invokeDialogueTool} from "./vmv-dialogue-audio.mjs";
 import {ROOM_TOOLS,readRoom,sendRoom} from "./creative-room.mjs";
 import {validateGeneratedImport,assertGeneratedImport} from "./cartoon-gallery-import.mjs";
 // Private, single-owner VMV Viral MCP bridge. Production requires separate owner consent; no Facebook publishing tools.
@@ -107,7 +108,7 @@ function normalizeFile(f){
 const schemes=[{type:"oauth2",scopes:[SCOPE]}];
 const productionSchemes=[{type:"oauth2",scopes:[SCOPE,PRODUCE]}];
 const directedTool=(name,title,description,inputSchema,readOnlyHint=false)=>({name,title,description,inputSchema:{type:"object",additionalProperties:false,...inputSchema},annotations:{readOnlyHint,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:productionSchemes,_meta:{securitySchemes:productionSchemes}});
-const tools=[...ROOM_TOOLS.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})),
+const tools=[...dialogueToolDefinitions.map(t=>directedTool(...t)),...ROOM_TOOLS.map(t=>({...t,securitySchemes:schemes,_meta:{securitySchemes:schemes}})),
  {name:"vmv_connection_status",title:"Comprobar conexión VMV Viral",description:"Verifica acceso a la biblioteca privada. No crea ni publica videos.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:schemes,_meta:{securitySchemes:schemes}},
  {name:"vmv_list_videos",title:"Consultar biblioteca VMV Viral",description:"Lista los videos terminados guardados en la biblioteca, con títulos, fechas, origen y duración.",inputSchema:{type:"object",properties:{limit:{type:"integer",minimum:1,maximum:30}},additionalProperties:false},annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:schemes,_meta:{securitySchemes:schemes}},
  {name:"vmv_import_video",title:"Guardar MP4 en VMV Viral",description:"Importa un archivo MP4 de este chat a la biblioteca privada de VMV Viral sin cambiarlo. Máximo 50 MB. Adjunta el archivo real; no envíes un sandbox path como texto. No publica ni programa en Facebook.",inputSchema:{type:"object",$defs:{OpenAIFile:fileSchema},properties:{file:{$ref:"#/$defs/OpenAIFile"},title:{type:"string",minLength:1,maxLength:160},description:{type:"string",maxLength:5000},category:{type:"string",maxLength:100}},required:["file","title"],additionalProperties:false},annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false,idempotentHint:true},securitySchemes:schemes,_meta:{securitySchemes:schemes,"openai/fileParams":["file"],ui:{resourceUri:IMPORT_URI,visibility:["model","app"]},"openai/outputTemplate":IMPORT_URI,"openai/widgetAccessible":true,"openai/toolInvocation/invoking":"Guardando MP4 en VMV Viral","openai/toolInvocation/invoked":"Transferencia a VMV Viral finalizada"}},
@@ -186,6 +187,7 @@ async function importVideo(a,ctx,generated=null){
  }finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});importing=false;}
 }
 async function invoke(name,a,ctx,session){
+ if(isDialogueTool(name)){if(!canProduce(session?.scope))return result({error:"Autoriza el permiso de producción en VMV Viral."},true);const data=await invokeDialogueTool(name,a,ctx);return result(data,Boolean(data.error));}
  if(name==="room_read"){if(!validScope(session?.scope))return result({error:"Conexión privada requerida"},true);return result(await readRoom(ctx.db,a.limit??50));}
  if(name==="room_send"){if(!canProduce(session?.scope))return result({error:"Autoriza el permiso de producción."},true);return result(await sendRoom(ctx.db,"chatgpt",a));}
  if(name==="vmv_youtube_status"||name==="vmv_youtube_publish"){if(!canYouTube(session?.scope))return result({error:"Autoriza el permiso independiente de publicación de YouTube en VMV Viral."},true);try{const data=name==="vmv_youtube_status"?await ctx.youtubeStatus(a):await ctx.youtubePublish(a);return result(data,Boolean(data.error));}catch(e){return result({error:"No se pudo confirmar la operación. Consulta el registro de YouTube antes de repetir."},true);}}
@@ -290,3 +292,4 @@ export function createMcpBridge(ctx){
   }catch{if(!res.headersSent)reply(res,503,{error:"VMV MCP no disponible"});else res.end();return true;}
  };
 }
+
