@@ -56,5 +56,7 @@ RUN node --check vmv-2d-scene.mjs && node vmv-2d-scene.mjs --self-test && node -
 RUN node --check viral.mjs && node --test library-delete.test.mjs
 RUN node --check vmv-code-pilot.mjs && node --test vmv-openai-budget.test.mjs vmv-background-response.test.mjs vmv-scene-program.test.mjs && python3 -m py_compile vmv-code-render.py
 RUN node --check world-ai-service.mjs && node --test world-ai-service.test.mjs
+RUN node --test vmv-dialogue-audio.test.mjs
 ENV NODE_ENV=production
 CMD ["node", "viral-only.mjs"]
+
